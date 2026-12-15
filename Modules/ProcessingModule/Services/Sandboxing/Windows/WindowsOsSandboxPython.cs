@@ -95,8 +95,8 @@ public class WindowsOsSandboxPython : ISandboxProcessing, IDisposable
         // Same resolution as the no-sandbox runner: accept the executor folder or the .exe itself
         string executorPath = ExecutorPaths.Resolve(pyConfig.PythonExecutablePath);
 
-        var workerSid = (SecurityIdentifier)new NTAccount(workerUser).Translate(typeof(SecurityIdentifier));
-        var rightsSid = (SecurityIdentifier)new NTAccount(rightsUser).Translate(typeof(SecurityIdentifier));
+        var workerSid = Stage($"Looking up the account {workerUser}", () => (SecurityIdentifier)new NTAccount(workerUser).Translate(typeof(SecurityIdentifier)));
+        var rightsSid = Stage($"Looking up the account {rightsUser}", () => (SecurityIdentifier)new NTAccount(rightsUser).Translate(typeof(SecurityIdentifier)));
 
         using var db = await _factory.CreateDbContextAsync();
         var subJob = await db.ProcessingJobs.Include(s => s.ParentJob).FirstOrDefaultAsync(s => s.Id == orchestrationId);
@@ -126,12 +126,16 @@ public class WindowsOsSandboxPython : ISandboxProcessing, IDisposable
         double timeoutMinutes = Math.Max(0, genConfig.JobTimeoutMinutes);
 
         // 2. Open the job folder to the worker (first step of this job grants, later ones only count)
-        await OpenJobRootAsync(jobRoot, rightsUser, rightsPass, workerSid);
+        try { await OpenJobRootAsync(jobRoot, rightsUser, rightsPass, workerSid); }
+        catch (Exception ex) when (IsAccessProblem(ex))
+        {
+            throw Explain($"Giving {workerUser} access to the job folder {jobRoot} (done as {rightsUser}: it needs the right to change that folder's permissions)", ex);
+        }
         try
         {
             // 3. This step's own job object: limits + timeout; kill-on-close also ends anything the step left running
             using var stepJob = CreateJobObject(IntPtr.Zero, null);
-            ConfigureJob(stepJob, osConfig.MemoryLimitMb);
+            Stage("Setting up the step's job object (memory limit)", () => { ConfigureJob(stepJob, osConfig.MemoryLimitMb); return 0; });
             SetCpuLimit(stepJob, osConfig.CpuLimitPercent);
 
             var startInfo = new ProcessStartInfo
@@ -157,14 +161,17 @@ public class WindowsOsSandboxPython : ISandboxProcessing, IDisposable
             };
 
             using var process = new Process { StartInfo = startInfo };
-            process.Start();
+            Stage($"Starting the executor as {workerUser}: {executorPath} (working folder {jobRoot}; {workerUser} needs read+execute on the executor folder and the script folder {scriptSourceDir})",
+                () => process.Start());
+            _logger.LogInformation("[Sandbox] Step {StepId}: executor started as {User} (pid {Pid}).", orchestrationId, workerUser, process.Id);
 
-            // App-wide job first (kill everything when the app exits), then the step job nested inside it
+            // App-wide job first (kill everything when the app exits), then the step job nested inside it.
+            // A failure here is not fatal: the step still runs; the timeout and Stop fall back to killing the process tree.
             if (!AssignProcessToJobObject(_jobHandle, process.Handle))
             {
-                int err = Marshal.GetLastWin32Error();
-                try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
-                throw new System.ComponentModel.Win32Exception(err);
+                int appJobError = Marshal.GetLastWin32Error();
+                _logger.LogWarning("[Sandbox] Could not put the executor (pid {Pid}) into the app-wide job object (Win32 error {Error}: {Message}); it is not killed automatically if the app exits.",
+                    process.Id, appJobError, new System.ComponentModel.Win32Exception(appJobError).Message);
             }
             bool inStepJob = AssignProcessToJobObject(stepJob, process.Handle);
             if (!inStepJob)
@@ -220,6 +227,24 @@ public class WindowsOsSandboxPython : ISandboxProcessing, IDisposable
             try { await CloseJobRootAsync(jobRoot, rightsUser, rightsPass, workerSid, rightsSid); }
             catch (Exception ex) { _logger.LogError(ex, "[Sandbox] Closing job folder {JobRoot} failed.", jobRoot); }
         }
+    }
+
+    /// <summary>Runs one stage; an access error is rethrown with the stage named, so the step shows WHAT was denied.</summary>
+    private T Stage<T>(string what, Func<T> action)
+    {
+        try { return action(); }
+        catch (Exception ex) when (IsAccessProblem(ex)) { throw Explain(what, ex); }
+    }
+
+    private static bool IsAccessProblem(Exception ex) =>
+        ex is System.ComponentModel.Win32Exception || ex is UnauthorizedAccessException || ex is SecurityException ||
+        ex is IdentityNotMappedException || (ex is IOException && ex is not FileNotFoundException) || ex is PrivilegeNotHeldException;
+
+    private Exception Explain(string what, Exception ex)
+    {
+        string code = ex is System.ComponentModel.Win32Exception w ? $" (Win32 error {w.NativeErrorCode})" : $" ({ex.GetType().Name})";
+        _logger.LogError(ex, "[Sandbox] Failed: {What}{Code}", what, code);
+        return new InvalidOperationException($"{what}: {ex.Message}{code}", ex);
     }
 
 #pragma warning disable CA1416 // Validate platform compatibility

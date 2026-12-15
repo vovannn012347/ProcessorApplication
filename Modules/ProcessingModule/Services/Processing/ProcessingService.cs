@@ -98,6 +98,7 @@ public class ProcessingService : IProcessingService
         catch (FileNotFoundException ex)
         {
             // Infrastructure failure (executor missing): stop scheduling anything until a restart
+            _logger.LogError(ex, "[Processing] Step {StepId} ({Script}): server error, processing halted.", subJob.Id, subJob.ScriptId);
             IsSystemHalted = true;
             subJob.Status = TaskStatusKeyword.ServerError;
             subJob.ResultMessage = $"[SERVER ERROR] {ex.Message}";
@@ -105,6 +106,7 @@ public class ProcessingService : IProcessingService
         catch (Exception ex)
         {
             // This script failed; other steps of the job are not affected (dependents get skipped by the scheduler)
+            _logger.LogError(ex, "[Processing] Step {StepId} ({Script}) failed.", subJob.Id, subJob.ScriptId);
             subJob.Status = TaskStatusKeyword.Error;
             subJob.ResultMessage = ex.Message;
         }

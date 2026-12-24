@@ -25,6 +25,21 @@
     <Content Update="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- WebRTC stub page, its script and service worker: inside the DLL, so they always match the code -->
+  <ItemGroup>
+    <None Remove="Resources\**\*" />
+    <Content Remove="Resources\**\*" />
+    <EmbeddedResource Include="Resources\BrowserRtc\stub.html" LogicalName="BrowserRtc.stub.html" />
+    <EmbeddedResource Include="Resources\BrowserRtc\stub.js" LogicalName="BrowserRtc.stub.js" />
+    <EmbeddedResource Include="Resources\BrowserRtc\sw.js" LogicalName="BrowserRtc.sw.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WebRTC for browser connections. Own copy (like P2PModule's): this module does not depend on P2PModule.
+         If P2PModule's identical copy is already deployed, the duplicate check skips ours and the loader uses that one. -->
+    <PackageReference Include="SIPSorcery" />
+  </ItemGroup>
+
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>

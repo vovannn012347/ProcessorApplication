@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Connecting…</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f5f7; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #pa-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: #fff; }
+  #pa-wait { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #374151; font-size: 15px; padding: 24px; text-align: center; }
+  #pa-wait .spin { width: 28px; height: 28px; border: 3px solid #d1d5db; border-top-color: #2563eb; border-radius: 50%; animation: pa-spin 0.9s linear infinite; }
+  #pa-wait button { font: inherit; padding: 6px 14px; border: 1px solid #9ca3af; background: #fff; border-radius: 6px; cursor: pointer; }
+  @keyframes pa-spin { to { transform: rotate(360deg); } }
+  #pa-pip { position: fixed; right: 6px; bottom: 6px; z-index: 2147483647; display: none; align-items: center; gap: 5px;
+            font-size: 11px; line-height: 1; padding: 4px 7px; border-radius: 10px; background: rgba(255,255,255,0.92);
+            color: #374151; box-shadow: 0 1px 3px rgba(0,0,0,0.25); pointer-events: none; }
+  #pa-pip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
+  #pa-pip.direct i { background: #16a34a; }
+  #pa-pip.direct span { display: none; }
+  #pa-pip.reconnecting i { background: #f59e0b; }
+  #pa-pip.plain i { background: #6b7280; }
+</style>
+</head>
+<body>
+<div id="pa-wait"><div class="spin"></div><div id="pa-wait-text">Connecting directly to the clinic node…</div></div>
+<iframe id="pa-frame" title="Application"></iframe>
+<div id="pa-pip" title=""><i></i><span></span></div>
+<script id="pa-config" type="application/json">{{CONFIG}}</script>
+<script src="/__pa/stub.js?v={{V}}"></script>
+</body>
+</html>

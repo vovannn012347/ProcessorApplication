@@ -23,6 +23,7 @@ using ProviderlessModule.DashboardWidgets;
 using ProviderlessModule.Infrastructure.Interfaces;
 using ProviderlessModule.Services;
 using ProviderlessModule.Services.Bootstrappers;
+using ProviderlessModule.Services.BrowserRtc;
 using ProviderlessModule.Services.Caretakers;
 using ProviderlessModule.Services.Dashboard;
 using ProviderlessModule.Services.EndpointProviders;
@@ -152,11 +153,20 @@ public class ProviderlessModuleEntryPoint : IModule
         services.AddHostedService<AccessReachabilityService>();
 
         services.AddScoped<IEndpointProvider, ProviderlessTunnelEndpointProvider>();
+
+        // Browser access over WebRTC: stub page + service worker + data channel bridge into this app
+        services.AddModuleSettings<BrowserRtcSettings>(config, ModuleId);
+        services.AddSingleton<BrowserRtcService>();
+        services.AddHostedService(sp => sp.GetRequiredService<BrowserRtcService>());
     }
 
 
     public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
     {
+        // Before the module's static files and the app's routing: top-level page loads through the tunnel get the
+        // WebRTC stub, /__pa/* is the stub's own, requests from browser data channels pass through
+        app.UseMiddleware<BrowserRtcMiddleware>();
+
         var assembly = typeof(ProviderlessModuleEntryPoint).Assembly;
         var moduleFolder = Path.GetDirectoryName(assembly.Location);
         var wwwrootPath = Path.Combine(moduleFolder!, "wwwroot");

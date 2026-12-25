@@ -186,7 +186,7 @@ def main():
     srv = Server((cfg["bind"], cfg["port"]), lambda *a: Handler(*a, registry=reg))
     scheme = "http"
     if cfg["tls"]:
-        srv.ssl_ctx, ca = tls_context(os.path.join(reg.dir, cfg["cert_dir"]), cfg["names"], lancert.lan_addresses())
+        srv.ssl_ctx, ca = tls_context(os.path.join(reg.dir, cfg["cert_dir"]), cfg["names"], lancert.lan_addresses(), "registry")
         scheme = "https"
         log(f"HTTPS with the local CA ({ca}); CA fingerprint {lancert.ca_fingerprint(ca)}")
     log(f"registry on {scheme}://{(lancert.lan_addresses() or ['localhost'])[0]}:{cfg['port']}/ ({len(reg.data['entries'])} entries)")

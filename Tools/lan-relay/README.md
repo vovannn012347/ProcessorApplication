@@ -5,7 +5,7 @@ network reach each other's ProcessorApplication nodes **without internet**. A Ra
 
 | Program       | Port(s)                         | What it does |
 |---------------|---------------------------------|--------------|
-| `relay.py`    | 8443 (HTTPS), 9100–9199 (one per clinic), 3478/udp (STUN) | Serves each clinic's browser stub on its own port and passes the WebRTC offer/answer between the browser and the node. Also a STUN server. |
+| `relay.py`    | 8443 (HTTPS), 3478/udp (STUN); 9100–9199 only without a domain | Serves each clinic's browser stub on its own origin (`<clinic>.<domain>`, or its own port) and passes the WebRTC offer/answer between the browser and the node. Also a STUN server. |
 | `registry.py` | 8444 (HTTPS)                    | LAN version of the public registry: clinic id → node address, encrypted with the clinic secret. Its start page opens the QR links. |
 
 ## What the relay can and cannot see
@@ -101,6 +101,17 @@ Settings → Portal access:
 The node gets its own clinic address, e.g. `https://192.168.1.5:9100/`. The QR code opens
 `https://<pi>:8444/#<alias>:<secret>`, which decrypts the entry in the browser and goes to the clinic address.
 
+## Clinic addresses: subdomains or ports
+
+Every clinic needs its own browser origin, so service workers and sessions of clinics never mix.
+
+- **With a domain** (recommended): set `"domain": "pa.lan"` in `relay.json` and add a wildcard DNS entry on the
+  router, `*.pa.lan → <pi address>` (dnsmasq/OpenWrt/Pi-hole: `address=/pa.lan/192.168.1.5`; MikroTik: static DNS
+  regex). Clinics are then `https://<clinic-id>.pa.lan:8443/` on the one main port, told apart by the Host header,
+  and the certificate covers `*.pa.lan`. Any other name under the domain (e.g. `relay.pa.lan`) shows the start page.
+- **Without DNS** (bare IP): each clinic gets a port from `clinic_ports`; the relay only remembers which clinic is
+  on which port.
+
 ## Configuration
 
 `relay.json`:
@@ -111,6 +122,7 @@ The node gets its own clinic address, e.g. `https://192.168.1.5:9100/`. The QR c
 | `port` | 8443 | Main HTTPS port (start page, CA download, node API). |
 | `clinic_ports` | `[9100, 9199]` | Range of per-clinic ports. Each clinic is its own origin, so service workers and cookies never mix. |
 | `stun_port` | 3478 | UDP STUN port; 0 turns it off. |
+| `domain` | `""` | Clinics at `<clinic>.<domain>` on the main port (needs wildcard DNS). Empty: one port per clinic. |
 | `names` | `[]` | Extra host names for the certificate (e.g. `relay.clinic.lan`). |
 | `tls` | true | false = plain HTTP (testing only: browsers allow service workers over HTTP only on localhost). |
 | `join_key` | `""` | If set, nodes must send it to register. |
@@ -125,4 +137,4 @@ provisioner; the relay and registry verify them in pure Python.
 
 ## Back up
 
-`certs/` (the CA key: if it's lost, every computer needs the new CA), `relay-state.json`, `registry-data.json`.
+`certs/` (`ca.*` and the CA key: if it's lost, every computer needs the new CA), `relay-state.json`, `registry-data.json`.

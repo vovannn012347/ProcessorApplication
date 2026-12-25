@@ -28,15 +28,17 @@ public sealed class BrowserRtcMiddleware
     private readonly BrowserRtcService _rtc;
     private readonly IOptionsMonitor<BrowserRtcSettings> _settings;
     private readonly PortalState _portal;
+    private readonly PlainHttpLimiter _limiter;
     private readonly ILogger<BrowserRtcMiddleware> _logger;
 
     public BrowserRtcMiddleware(RequestDelegate next, BrowserRtcService rtc, IOptionsMonitor<BrowserRtcSettings> settings,
-        PortalState portal, ILogger<BrowserRtcMiddleware> logger)
+        PortalState portal, PlainHttpLimiter limiter, ILogger<BrowserRtcMiddleware> logger)
     {
         _next = next;
         _rtc = rtc;
         _settings = settings;
         _portal = portal;
+        _limiter = limiter;
         _logger = logger;
     }
 
@@ -72,8 +74,26 @@ public sealed class BrowserRtcMiddleware
             return;
         }
 
+        // Plain HTTP through the tunnel (not over the direct channel) uses up the free allowance
+        if (_limiter.Enabled && IsTunnelHost(req.Host.Host) && !req.Path.StartsWithSegments("/api"))
+        {
+            await _limiter.RunLimitedAsync(ctx, ClientIp(ctx), _next);
+            return;
+        }
+
         await _next(ctx);
     }
+
+    private bool IsTunnelHost(string host) =>
+        Uri.TryCreate(_portal.CurrentTunnelUrl, UriKind.Absolute, out var tunnel) &&
+        string.Equals(tunnel.Host, host, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Through cloudflared the connection comes from loopback; the browser's address is in its headers.</summary>
+    private static string ClientIp(HttpContext ctx) =>
+        ctx.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
+        ?? ctx.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim()
+        ?? ctx.Connection.RemoteIpAddress?.ToString()
+        ?? "?";
 
     private bool ShouldServeStub(HttpContext ctx)
     {
@@ -115,8 +135,7 @@ public sealed class BrowserRtcMiddleware
             case "remote":
                 return !IsLoopbackHost(host);
             default:
-                return Uri.TryCreate(_portal.CurrentTunnelUrl, UriKind.Absolute, out var tunnel) &&
-                       string.Equals(tunnel.Host, host, StringComparison.OrdinalIgnoreCase);
+                return IsTunnelHost(host);
         }
     }
 
@@ -160,6 +179,15 @@ public sealed class BrowserRtcMiddleware
                 await HandleOfferAsync(ctx);
                 return;
 
+            case "/quota":
+                // What is left of this browser's free plain HTTP (shown by the stub's switch)
+                res.Headers.CacheControl = "no-store";
+                await res.WriteAsJsonAsync(_limiter.Peek(ClientIp(ctx)) with
+                {
+                    Limited = _limiter.Enabled && IsTunnelHost(ctx.Request.Host.Host)
+                }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                return;
+
             default:
                 res.StatusCode = 404;
                 return;
@@ -184,10 +212,7 @@ public sealed class BrowserRtcMiddleware
             return;
         }
 
-        // Through cloudflared the connection comes from loopback; the browser's address is in its headers
-        string? clientIp = req.Headers["CF-Connecting-IP"].FirstOrDefault()
-                           ?? req.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim()
-                           ?? ctx.Connection.RemoteIpAddress?.ToString();
+        string clientIp = ClientIp(ctx);
         string scheme = req.Headers["X-Forwarded-Proto"].FirstOrDefault() ?? req.Scheme;
 
         var result = await _rtc.AnswerAsync(body.Sdp, req.Host.Value, scheme, clientIp, ctx.RequestAborted);

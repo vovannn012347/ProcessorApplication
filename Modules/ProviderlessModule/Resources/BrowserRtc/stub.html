@@ -14,18 +14,28 @@
   @keyframes pa-spin { to { transform: rotate(360deg); } }
   #pa-pip { position: fixed; right: 6px; bottom: 6px; z-index: 2147483647; display: none; align-items: center; gap: 5px;
             font-size: 11px; line-height: 1; padding: 4px 7px; border-radius: 10px; background: rgba(255,255,255,0.92);
-            color: #374151; box-shadow: 0 1px 3px rgba(0,0,0,0.25); pointer-events: none; }
+            color: #374151; box-shadow: 0 1px 3px rgba(0,0,0,0.25); cursor: pointer; border: 0; font-family: inherit; }
+  #pa-pip:hover { background: #fff; }
   #pa-pip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9ca3af; }
   #pa-pip.direct i { background: #16a34a; }
-  #pa-pip.direct span { display: none; }
   #pa-pip.reconnecting i { background: #f59e0b; }
   #pa-pip.plain i { background: #6b7280; }
+  #pa-pip.slowed i { background: #dc2626; }
+  #pa-panel { position: fixed; right: 6px; bottom: 32px; z-index: 2147483647; display: none; width: min(320px, calc(100vw - 12px));
+              box-sizing: border-box; padding: 12px 14px; border-radius: 10px; background: #fff; color: #1f2937; font-size: 13px;
+              line-height: 1.4; box-shadow: 0 4px 16px rgba(0,0,0,0.25); }
+  #pa-panel p { margin: 0 0 8px; }
+  #pa-panel .warn { background: #fef3c7; color: #78350f; padding: 6px 8px; border-radius: 6px; }
+  #pa-panel .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+  #pa-panel button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid #9ca3af; background: #fff; cursor: pointer; }
+  #pa-panel button.main { background: #2563eb; border-color: #2563eb; color: #fff; }
 </style>
 </head>
 <body>
 <div id="pa-wait"><div class="spin"></div><div id="pa-wait-text">Connecting directly to the clinic node…</div></div>
 <iframe id="pa-frame" title="Application"></iframe>
-<div id="pa-pip" title=""><i></i><span></span></div>
+<button id="pa-pip" type="button" title=""><i></i><span></span></button>
+<div id="pa-panel" role="dialog" aria-label="Connection"></div>
 <script id="pa-config" type="application/json">{{CONFIG}}</script>
 <script src="/__pa/stub.js?v={{V}}"></script>
 </body>

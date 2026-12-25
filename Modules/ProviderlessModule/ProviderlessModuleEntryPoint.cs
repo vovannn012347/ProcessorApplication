@@ -161,6 +161,7 @@ public class ProviderlessModuleEntryPoint : IModule
         // Browser access over WebRTC: stub page + service worker + data channel bridge into this app
         services.AddModuleSettings<BrowserRtcSettings>(config, ModuleId);
         services.AddSingleton<BrowserRtcService>();
+        services.AddSingleton<PlainHttpLimiter>();
         services.AddHostedService(sp => sp.GetRequiredService<BrowserRtcService>());
     }
 

@@ -35,4 +35,19 @@ public class BrowserRtcSettings
 
     /// <summary>Seconds the browser waits for the data channel to open before it falls back (or shows an error).</summary>
     public int ConnectTimeoutSeconds { get; set; } = 12;
+
+    /// <summary>
+    /// Limit plain HTTP through the tunnel (fallback or chosen by the user with the switch at the bottom of the page).
+    /// It costs tunnel traffic; the direct WebRTC connection is never limited.
+    /// </summary>
+    public bool PlainHttpLimit { get; set; } = true;
+
+    /// <summary>Free plain HTTP per browser address, refilled over <see cref="PlainWindowMinutes"/>.</summary>
+    public double PlainFreeMegabytes { get; set; } = 50;
+
+    /// <summary>Minutes over which the free allowance refills completely.</summary>
+    public double PlainWindowMinutes { get; set; } = 60;
+
+    /// <summary>Speed once the free allowance is used up, in kilobytes per second (all of that browser's requests together).</summary>
+    public int PlainThrottledKBps { get; set; } = 16;
 }

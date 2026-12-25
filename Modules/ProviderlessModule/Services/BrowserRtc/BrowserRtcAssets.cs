@@ -37,6 +37,10 @@ public static class BrowserRtcAssets
             fallback = cfg.AllowHttpFallback,
             fallbackUrl,
             timeout = Math.Clamp(cfg.ConnectTimeoutSeconds, 3, 60),
+            // Plain HTTP through this address is limited (a relay's fallback goes to the node's own LAN address instead)
+            plainLimit = fallbackUrl == null && cfg.PlainHttpLimit && cfg.PlainFreeMegabytes > 0
+                ? new { mb = cfg.PlainFreeMegabytes, minutes = cfg.PlainWindowMinutes, kbps = cfg.PlainThrottledKBps }
+                : null,
             v = Version,
         });
         // "</" can't end the script element from inside the JSON

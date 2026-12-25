@@ -49,14 +49,15 @@ def _valid_for(crt, seconds):
         return True
 
 
-def ensure_certs(cert_dir, names):
-    """Returns (server_cert, server_key, ca_cert) paths, creating the CA and (re)issuing the server cert as needed."""
+def ensure_certs(cert_dir, names, server="server"):
+    """Returns (server_cert, server_key, ca_cert) paths, creating the CA and (re)issuing the server cert as needed.
+    Each program has its own server certificate ("server" = file name prefix) under the shared CA."""
     os.makedirs(cert_dir, exist_ok=True)
     ca_key = os.path.join(cert_dir, "ca.key")
     ca_crt = os.path.join(cert_dir, "ca.crt")
-    srv_key = os.path.join(cert_dir, "server.key")
-    srv_crt = os.path.join(cert_dir, "server.crt")
-    sans_file = os.path.join(cert_dir, "server.sans")
+    srv_key = os.path.join(cert_dir, server + ".key")
+    srv_crt = os.path.join(cert_dir, server + ".crt")
+    sans_file = os.path.join(cert_dir, server + ".sans")
 
     if not (os.path.exists(ca_key) and os.path.exists(ca_crt)):
         _run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
@@ -79,7 +80,7 @@ def ensure_certs(cert_dir, names):
             sans.append("DNS:" + n)
     san_line = ",".join(sans)
 
-    chain = os.path.join(cert_dir, "server-chain.pem")
+    chain = os.path.join(cert_dir, server + "-chain.pem")
     current = open(sans_file).read().strip() if os.path.exists(sans_file) else None
     if os.path.exists(chain) and os.path.exists(srv_key) and current == san_line and _valid_for(srv_crt, 30 * 86400):
         return chain, srv_key, ca_crt
@@ -90,14 +91,14 @@ def ensure_certs(cert_dir, names):
         ext_path = ext.name
     try:
         _run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-              "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=" + (wanted[0] if wanted else "relay")], cert_dir)
+              "-keyout", server + ".key", "-out", server + ".csr", "-subj", "/CN=" + (wanted[0] if wanted else "relay")], cert_dir)
         # Browsers refuse server certificates valid for more than 398 days
-        _run(["openssl", "x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
-              "-out", "server.crt", "-days", "397", "-sha256", "-extfile", os.path.basename(ext_path)], cert_dir)
+        _run(["openssl", "x509", "-req", "-in", server + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
+              "-out", server + ".crt", "-days", "397", "-sha256", "-extfile", os.path.basename(ext_path)], cert_dir)
     finally:
         os.remove(ext_path)
         try:
-            os.remove(os.path.join(cert_dir, "server.csr"))
+            os.remove(os.path.join(cert_dir, server + ".csr"))
         except OSError:
             pass
     with open(sans_file, "w") as f:

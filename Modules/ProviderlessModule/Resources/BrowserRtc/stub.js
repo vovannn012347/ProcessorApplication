@@ -19,6 +19,11 @@
     var waitBox = document.getElementById('pa-wait');
     var waitText = document.getElementById('pa-wait-text');
     var pip = document.getElementById('pa-pip');
+    var panel = document.getElementById('pa-panel');
+    var MODE_KEY = 'pa.pref';   // the user's preferred method on this device: "plain", or none = direct
+    var LIMIT = cfg.plainLimit || null;
+    var canPlain = !!(cfg.fallback || cfg.fallbackUrl);
+    var plainReason = '', quota = null, quotaTimer = null;
 
     var pc = null, dc = null, connected = false, everConnected = false, plainMode = false;
     var nextId = 1;
@@ -32,8 +37,85 @@
         pip.className = kind;
         pip.style.display = 'flex';
         pip.querySelector('span').textContent = text || '';
-        pip.title = kind === 'direct' ? 'Direct connection to the clinic node (WebRTC)' :
-            kind === 'reconnecting' ? 'Reconnecting to the clinic node…' : 'Not direct: pages travel through the tunnel';
+        pip.title = (kind === 'direct' ? 'Direct connection to the clinic node (WebRTC)' :
+            kind === 'reconnecting' ? 'Reconnecting to the clinic node…' : 'Not direct: plain HTTP') + ' - click to change';
+        if (panel.style.display === 'block') renderPanel();
+    }
+
+    // ---------- connection switch (bottom right) ----------
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+    function button(text, main, onclick) { var b = el('button', main ? 'main' : '', text); b.type = 'button'; b.onclick = onclick; return b; }
+    function limitText() {
+        return 'Plain HTTP goes through the tunnel and its free traffic is limited: after about ' + LIMIT.mb +
+            ' MB per ' + (LIMIT.minutes >= 60 ? Math.round(LIMIT.minutes / 60) + ' h' : LIMIT.minutes + ' min') +
+            ' this browser is slowed down to ' + LIMIT.kbps + ' KB/s.';
+    }
+    function preferred() { try { return localStorage.getItem(MODE_KEY) === 'plain' ? 'plain' : 'direct'; } catch (e) { return 'direct'; } }
+    function renderPanel() {
+        panel.textContent = '';
+        var now = plainMode ? 'plain HTTP' : (pip.className === 'direct' ? 'direct (WebRTC)' : 'reconnecting');
+        var info = el('p', ''); info.appendChild(el('b', '', 'Now: ')); info.appendChild(document.createTextNode(now + ' · '));
+        info.appendChild(el('b', '', 'Preferred: ')); info.appendChild(document.createTextNode(preferred() === 'plain' ? 'plain HTTP' : 'direct'));
+        panel.appendChild(info);
+        var row = el('div', 'row');
+        if (!plainMode) {
+            panel.appendChild(el('p', '', pip.className === 'direct'
+                ? 'Direct, encrypted connection from this browser to the clinic node. Pages do not pass through the tunnel.'
+                : 'Reconnecting to the clinic node…'));
+            if (canPlain) {
+                panel.appendChild(el('p', 'warn', cfg.fallbackUrl
+                    ? 'Plain HTTP opens the clinic node\'s own address on this network. You may need to sign in again.'
+                    : (LIMIT ? limitText() + ' ' : '') + 'Use it only if pages don\'t load.'));
+                row.appendChild(button('Use plain HTTP', false, function () { hidePanel(); choosePlain(); }));
+            }
+        } else {
+            panel.appendChild(el('p', '', 'Plain HTTP' + (plainReason ? ' (' + plainReason + ')' : '') + '. Pages travel through the tunnel.'));
+            if (LIMIT) {
+                var q = quota && quota.limited ? (quota.throttled ? 'Free traffic used up: slowed down to ' + quota.throttledKBps + ' KB/s until it refills.'
+                    : 'Free traffic left: ' + quota.leftMb + ' of ' + quota.freeMb + ' MB.') : '';
+                panel.appendChild(el('p', 'warn', limitText() + (q ? ' ' + q : '')));
+            }
+            row.appendChild(button('Try direct connection', true, chooseDirect));
+        }
+        row.appendChild(button('Close', false, hidePanel));
+        panel.appendChild(row);
+    }
+    function hidePanel() { panel.style.display = 'none'; }
+    pip.addEventListener('click', function () {
+        if (panel.style.display === 'block') return hidePanel();
+        renderPanel(); panel.style.display = 'block';
+        if (plainMode) refreshQuota();
+    });
+
+    async function refreshQuota() {
+        if (!LIMIT || !plainMode) return;
+        try {
+            var r = await fetch('/__pa/quota', { cache: 'no-store' });
+            quota = await r.json();
+            pip.classList.toggle('slowed', !!(quota.limited && quota.throttled));
+            pip.querySelector('span').textContent = quota.limited && quota.throttled ? 'plain HTTP · slowed' : 'plain HTTP';
+            if (panel.style.display === 'block') renderPanel();
+        } catch (e) { }
+    }
+
+    function choosePlain() {
+        try { localStorage.setItem(MODE_KEY, 'plain'); } catch (e) { }
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        closeConnection();
+        // The session cookies move with the user: the frame now talks to the node with the browser's own cookies
+        if (!cfg.fallbackUrl) {
+            var secure = location.protocol === 'https:' ? '; Secure' : '';
+            Object.keys(jar).forEach(function (key) {
+                var c = jar[key];
+                document.cookie = key.split('|')[0] + '=' + c.v + '; path=' + c.p + '; SameSite=Lax' + secure;
+            });
+        }
+        plain('you chose it');
+    }
+    function chooseDirect() {
+        try { localStorage.removeItem(MODE_KEY); } catch (e) { }
+        document.cookie = 'pa_frame=; path=/; max-age=0';
+        location.reload();
     }
     function showFrame() { waitBox.style.display = 'none'; frame.style.display = 'block'; }
     function showWait(text, withButtons) {
@@ -306,7 +388,9 @@
 
     // ---------- fallback: plain HTTP through the tunnel ----------
     async function plain(reason) {
-        plainMode = true;
+        plainMode = true; plainReason = reason;
+        // A worker left from an earlier direct session would still route the frame's requests
+        if (!swReg && navigator.serviceWorker) { try { swReg = await navigator.serviceWorker.getRegistration('/'); } catch (e) { } }
         // Page from a LAN relay: the relay never carries pages, it only gives directions to the node's own address
         if (cfg.fallbackUrl) {
             try { if (swReg) await swReg.unregister(); } catch (e) { }
@@ -326,13 +410,16 @@
                 await swReg.unregister();
             }
         } catch (e) { }
-        status('plain', 'not direct');
+        status('plain', 'plain HTTP');
         frame.src = location.pathname + location.search + location.hash;
         showFrame();
+        if (LIMIT && !quotaTimer) { refreshQuota(); quotaTimer = setInterval(refreshQuota, 30000); }
     }
 
     // ---------- start ----------
     async function start() {
+        var chosen = null; try { chosen = localStorage.getItem(MODE_KEY); } catch (e) { }
+        if (chosen === 'plain' && canPlain) return plain('you chose it');
         if (!window.isSecureContext || !('serviceWorker' in navigator) || !window.RTCPeerConnection) {
             return plain('this browser or address can\'t do it');
         }

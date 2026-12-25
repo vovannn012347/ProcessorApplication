@@ -18,7 +18,11 @@ Endpoints on the main port (default 8443):
   POST /v1/nodes/register                node registers its clinic id (signed, PNODE-V1)
   GET  /v1/nodes/<clinic>/poll?wait=25   node waits for browser offers (signed)
   POST /v1/nodes/<clinic>/answer         node's answer to one offer (signed)
-Each registered clinic gets its own port (own browser origin, so service workers of clinics never mix):
+Each registered clinic gets its own browser origin, so service workers and sessions of clinics never mix:
+  - with "domain" set (e.g. "pa.lan", needs a wildcard DNS entry *.pa.lan -> this machine): https://<clinic>.pa.lan:<port>/
+    on the main port, told apart by the Host header;
+  - without it (bare IP, no DNS): https://<relay ip>:<clinic port>/, one port per clinic from clinic_ports.
+On that origin:
   GET  /...                              the node's stub page (for top-level page loads)
   GET  /__pa/stub.js, /__pa/sw.js        the node's stub script and service worker
   POST /__pa/offer                       a browser's WebRTC offer, answered by the node
@@ -57,6 +61,7 @@ DEFAULTS = {
     "claim_ttl_days": 30,
     "list_clinics": True,
     "offer_timeout_seconds": 30,
+    "domain": "",
 }
 
 CLINIC_ID = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$")
@@ -162,6 +167,7 @@ class Relay:
             except ValueError:
                 log("state file unreadable; starting with no clinics")
         self.clinics = {}
+        self.domain = (cfg.get("domain") or "").strip().strip(".").lower()
         self.ssl_ctx = None
         self.stun_hosts = []
 
@@ -192,7 +198,7 @@ class Relay:
                 if age_days < self.cfg["claim_ttl_days"]:
                     raise pnode.SignatureError(409, f"clinic id '{clinic_id}' belongs to another node key")
                 log(f"claim on {clinic_id} by {rec['owner']} expired ({age_days:.0f} days), taken over by {fp}")
-            port = self.allocate_port(clinic_id)
+            port = 0 if self.domain else self.allocate_port(clinic_id)
             self.state["clinics"][clinic_id] = {"owner": fp, "port": port, "last_seen": now_iso()}
             self.save_state()
             return port
@@ -214,9 +220,27 @@ class Relay:
                     c.server.shutdown()
                 c = Clinic(clinic_id, port)
                 self.clinics[clinic_id] = c
-                c.server = self.start_server(port, lambda *a, clinic=c: ClinicHandler(*a, relay=self, clinic=clinic))
-                log(f"clinic {clinic_id} on port {port}")
+                if port:
+                    c.server = self.start_server(port, lambda *a, clinic=c: ClinicHandler(*a, relay=self, clinic=clinic))
+                    log(f"clinic {clinic_id} on port {port}")
+                else:
+                    log(f"clinic {clinic_id} at {self.clinic_url(c, '')}")
             return c
+
+    def clinic_url(self, clinic, host):
+        scheme = "https" if self.cfg["tls"] else "http"
+        if self.domain:
+            port = self.cfg["port"]
+            default = (scheme == "https" and port == 443) or (scheme == "http" and port == 80)
+            return f"{scheme}://{clinic.id}.{self.domain}{'' if default else ':' + str(port)}/"
+        return f"{scheme}://{host}:{clinic.port}/"
+
+    def host_clinic(self, host):
+        """(is a clinic host, clinic or None) for a Host header in domain mode."""
+        host = (host or "").lower().rstrip(".")
+        if not self.domain or not host.endswith("." + self.domain):
+            return False, None
+        return True, self.clinics.get(host[:-len(self.domain) - 1])
 
     def start_server(self, port, handler_factory, block=False):
         srv = Server((self.cfg["bind"], port), handler_factory)
@@ -228,13 +252,73 @@ class Relay:
         return srv
 
 
-class MainHandler(BaseHandler):
+class ClinicMixin:
+    """What a clinic's own origin serves: the node's stub and the offer endpoint. Nothing else."""
+
+    def clinic_get(self, c, url):
+        if url.path == "/__pa/stub.js":
+            return self.send_body(200, c.assets.get("stub.js", ""), "application/javascript; charset=utf-8")
+        if url.path == "/__pa/sw.js":
+            return self.send_body(200, c.assets.get("sw.js", ""), "application/javascript; charset=utf-8",
+                                  {"Service-Worker-Allowed": "/"})
+        dest = self.headers.get("Sec-Fetch-Dest", "")
+        wants_page = dest == "document" or (not dest and "text/html" in (self.headers.get("Accept") or ""))
+        if wants_page and not url.path.startswith("/__pa/"):
+            if not c.assets.get("stub.html"):
+                return self.send_body(503, "The clinic node has not registered with this relay yet.", "text/plain; charset=utf-8")
+            return self.send_body(200, c.assets["stub.html"], "text/html; charset=utf-8", {"Referrer-Policy": "same-origin"})
+        self.send_body(404, {"error": "not found"})
+
+    def clinic_post(self, c, url):
+        if url.path != "/__pa/offer":
+            return self.send_body(404, {"error": "not found"})
+        try:
+            body = json.loads(self.read_body() or b"{}")
+        except (ValueError, pnode.SignatureError):
+            return self.send_body(400, {"error": "No offer."})
+        sdp = body.get("sdp")
+        if not isinstance(sdp, str) or not sdp or len(sdp) > 64 * 1024:
+            return self.send_body(400, {"error": "No offer."})
+        if not c.online:
+            return self.send_body(503, {"error": "The clinic node is not connected to the relay."})
+        offer = Offer(sdp, self.client_ip())
+        with c.cond:
+            c.offers[offer.id] = offer
+            c.pending.append(offer)
+            c.cond.notify_all()
+        ok = offer.done.wait(self.relay.cfg["offer_timeout_seconds"])
+        c.offers.pop(offer.id, None)
+        if not ok:
+            with c.cond:
+                if offer in c.pending:
+                    c.pending.remove(offer)
+            return self.send_body(504, {"error": "The clinic node did not answer in time."})
+        if offer.error or not offer.answer:
+            return self.send_body(502, {"error": offer.error or "The clinic node refused the connection."})
+        self.send_body(200, {"sdp": offer.answer})
+
+
+class MainHandler(ClinicMixin, BaseHandler):
     def __init__(self, *a, relay=None, **kw):
         self.relay = relay
         super().__init__(*a, **kw)
 
+    def routed_to_clinic(self, url, post):
+        """Domain mode: <clinic>.<domain> on the main port is that clinic's origin."""
+        is_clinic, c = self.relay.host_clinic(self.host_only())
+        # Not a registered clinic name (e.g. relay.<domain>): the relay's own start page and node API
+        if not is_clinic or c is None:
+            return False
+        if post:
+            self.clinic_post(c, url)
+        else:
+            self.clinic_get(c, url)
+        return True
+
     def do_GET(self):
         url = urlparse(self.path)
+        if self.routed_to_clinic(url, False):
+            return
         try:
             if url.path == "/":
                 return self.start_page()
@@ -251,6 +335,8 @@ class MainHandler(BaseHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        if self.routed_to_clinic(url, True):
+            return
         try:
             body = self.read_body()
             if url.path == "/v1/nodes/register":
@@ -280,11 +366,11 @@ class MainHandler(BaseHandler):
         clinic.assets = {k: str(assets.get(k, "")) for k in ("stub.html", "stub.js", "sw.js")}
         clinic.lan_url = str(data.get("lanUrl") or "")
         clinic.last_poll = time.time()
-        scheme = "https" if self.relay.cfg["tls"] else "http"
         host = self.host_only()
         stun = [f"stun:{h}:{self.relay.cfg['stun_port']}" for h in ([host] if host else []) + self.relay.stun_hosts]
-        log(f"register {clinic_id} by {fp} from {self.client_ip()} -> port {port}")
-        self.send_body(200, {"url": f"{scheme}://{host}:{port}/", "port": port, "stun": sorted(set(stun))})
+        url = self.relay.clinic_url(clinic, host)
+        log(f"register {clinic_id} by {fp} from {self.client_ip()} -> {url}")
+        self.send_body(200, {"url": url, "port": port, "stun": sorted(set(stun))})
 
     def poll(self, clinic_id, url):
         fp, _ = self.signed(url.path, b"")
@@ -325,10 +411,9 @@ class MainHandler(BaseHandler):
         rows = ""
         if r.cfg["list_clinics"]:
             host = self.host_only()
-            scheme = "https" if r.cfg["tls"] else "http"
             for cid, c in sorted(r.clinics.items()):
                 state = "online" if c.online else "offline"
-                rows += (f'<tr><td><a href="{scheme}://{html.escape(host)}:{c.port}/">{html.escape(cid)}</a></td>'
+                rows += (f'<tr><td><a href="{html.escape(r.clinic_url(c, host))}">{html.escape(cid)}</a></td>'
                          f'<td class="{state}">{state}</td></tr>')
             rows = rows or '<tr><td colspan="2">No clinic node has registered yet.</td></tr>'
             rows = f"<h3>Clinics</h3><table>{rows}</table>"
@@ -346,59 +431,21 @@ table{{border-collapse:collapse}}td{{padding:4px 12px 4px 0}}.online{{color:#16a
         self.send_body(200, page, "text/html; charset=utf-8")
 
 
-class ClinicHandler(BaseHandler):
+class ClinicHandler(ClinicMixin, BaseHandler):
+    """Port mode: one server per clinic port."""
+
     def __init__(self, *a, relay=None, clinic=None, **kw):
         self.relay = relay
         self.clinic = clinic
         super().__init__(*a, **kw)
 
     def do_GET(self):
-        url = urlparse(self.path)
-        c = self.clinic
-        if url.path == "/__pa/stub.js":
-            return self.send_body(200, c.assets.get("stub.js", ""), "application/javascript; charset=utf-8")
-        if url.path == "/__pa/sw.js":
-            return self.send_body(200, c.assets.get("sw.js", ""), "application/javascript; charset=utf-8",
-                                  {"Service-Worker-Allowed": "/"})
-        dest = self.headers.get("Sec-Fetch-Dest", "")
-        wants_page = dest == "document" or (not dest and "text/html" in (self.headers.get("Accept") or ""))
-        if wants_page and not url.path.startswith("/__pa/"):
-            if not c.assets.get("stub.html"):
-                return self.send_body(503, "The clinic node has not registered with this relay yet.", "text/plain; charset=utf-8")
-            return self.send_body(200, c.assets["stub.html"], "text/html; charset=utf-8", {"Referrer-Policy": "same-origin"})
-        self.send_body(404, {"error": "not found"})
+        self.clinic_get(self.clinic, urlparse(self.path))
 
     do_HEAD = do_GET
 
     def do_POST(self):
-        url = urlparse(self.path)
-        if url.path != "/__pa/offer":
-            return self.send_body(404, {"error": "not found"})
-        try:
-            body = json.loads(self.read_body() or b"{}")
-        except (ValueError, pnode.SignatureError):
-            return self.send_body(400, {"error": "No offer."})
-        sdp = body.get("sdp")
-        if not isinstance(sdp, str) or not sdp or len(sdp) > 64 * 1024:
-            return self.send_body(400, {"error": "No offer."})
-        c = self.clinic
-        if not c.online:
-            return self.send_body(503, {"error": "The clinic node is not connected to the relay."})
-        offer = Offer(sdp, self.client_ip())
-        with c.cond:
-            c.offers[offer.id] = offer
-            c.pending.append(offer)
-            c.cond.notify_all()
-        ok = offer.done.wait(self.relay.cfg["offer_timeout_seconds"])
-        c.offers.pop(offer.id, None)
-        if not ok:
-            with c.cond:
-                if offer in c.pending:
-                    c.pending.remove(offer)
-            return self.send_body(504, {"error": "The clinic node did not answer in time."})
-        if offer.error or not offer.answer:
-            return self.send_body(502, {"error": offer.error or "The clinic node refused the connection."})
-        self.send_body(200, {"sdp": offer.answer})
+        self.clinic_post(self.clinic, urlparse(self.path))
 
 
 def main():
@@ -410,8 +457,11 @@ def main():
     relay = Relay(cfg, os.path.dirname(cfg_path))
 
     relay.stun_hosts = lancert.lan_addresses()
+    names = list(cfg["names"]) + ([relay.domain, "*." + relay.domain] if relay.domain else [])
+    if relay.domain:
+        log(f"clinics at https://<clinic>.{relay.domain}:{cfg['port']}/ (needs DNS: *.{relay.domain} -> this machine)")
     if cfg["tls"]:
-        relay.ssl_ctx, ca = tls_context(os.path.join(relay.dir, cfg["cert_dir"]), cfg["names"], relay.stun_hosts)
+        relay.ssl_ctx, ca = tls_context(os.path.join(relay.dir, cfg["cert_dir"]), names, relay.stun_hosts, "relay")
         log(f"HTTPS with the relay's own CA ({ca}); CA fingerprint {lancert.ca_fingerprint(ca)}")
     else:
         log("plain HTTP (tls=false): browsers allow the WebRTC stub's service worker only on https or localhost")
@@ -420,7 +470,7 @@ def main():
     # Clinics known from earlier runs keep their ports; they come back online when their node registers again
     for cid, rec in relay.state["clinics"].items():
         try:
-            relay.get_clinic(cid, rec["port"])
+            relay.get_clinic(cid, 0 if relay.domain else rec["port"])
         except OSError as e:
             log(f"clinic {cid}: port {rec['port']} unavailable: {e}")
     scheme = "https" if cfg["tls"] else "http"

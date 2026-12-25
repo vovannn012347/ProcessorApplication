@@ -91,11 +91,11 @@ def load_config(path, defaults):
     return cfg
 
 
-def tls_context(cert_dir, extra_names, lan):
+def tls_context(cert_dir, extra_names, lan, server="server"):
     """HTTPS context with a certificate from the shared local CA (see lancert.py)."""
     import lancert
     names = list(lan) + [socket.gethostname(), socket.gethostname() + ".local", "localhost", "127.0.0.1"] + list(extra_names)
-    crt, key, ca = lancert.ensure_certs(cert_dir, names)
+    crt, key, ca = lancert.ensure_certs(cert_dir, names, server)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(crt, key)

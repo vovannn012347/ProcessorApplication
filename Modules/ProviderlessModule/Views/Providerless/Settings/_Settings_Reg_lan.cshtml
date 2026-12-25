@@ -1,0 +1,24 @@
+@model ProviderlessSettingsViewModel
+@using ProviderlessModule.Configuration
+@using ProviderlessModule.Configuration.Registry
+@{
+    var key = RegistryProviderType.Lan;
+    var settings = Model.RegistrySettings.ContainsKey(key)
+                   ? (LanRegistrySettings)Model.RegistrySettings[key]
+                   : new LanRegistrySettings();
+}
+
+<div class="f">
+    <label>Registry URL <span class="tip" tabindex="0" data-tip="Address of the LAN registry (Tools/lan-relay/registry.py). It stores this node's address encrypted with the clinic secret; the QR code opens its resolver page."></span></label>
+    <input name="RegistrySettings[@key].RegistryUrl" value="@settings.RegistryUrl" placeholder="https://192.168.1.5:8444" class="mono" />
+</div>
+<div class="cols">
+    <div class="f">
+        <label>Registry CA fingerprint <span class="tip" tabindex="0" data-tip="SHA-256 fingerprint of the registry's certificate authority (the relay's, if they share one). Empty: any certificate is accepted."></span></label>
+        <input name="RegistrySettings[@key].CaFingerprint" value="@settings.CaFingerprint" class="mono" />
+    </div>
+    <div class="f">
+        <label>Join Key</label>
+        <input name="RegistrySettings[@key].JoinKey" value="@settings.JoinKey" type="password" />
+    </div>
+</div>

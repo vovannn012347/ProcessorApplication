@@ -56,6 +56,7 @@ public class TunnelProviderType
     public const string Cloudflare = "cloudflare";
     public const string CloudflareWorker = "cloudflareworker";
     public const string Ngrok = "ngrok";
+    public const string LanRelay = "lanrelay";
 }
 
 public class RegistryProviderType
@@ -64,4 +65,5 @@ public class RegistryProviderType
     public const string GitHub = "github";
     public const string GoogleDocs = "googledocs";
     public const string Rest = "rest";
+    public const string Lan = "lan";
 }

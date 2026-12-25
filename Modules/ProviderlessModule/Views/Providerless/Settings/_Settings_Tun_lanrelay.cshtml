@@ -1,0 +1,34 @@
+@model ProviderlessSettingsViewModel
+@using ProviderlessModule.Configuration
+@using ProviderlessModule.Configuration.Tunnel
+@{
+    var key = TunnelProviderType.LanRelay;
+    var settings = Model.TunnelSettings.ContainsKey(key)
+                   ? (LanRelaySettings)Model.TunnelSettings[key]
+                   : new LanRelaySettings();
+}
+
+<div class="f">
+    <label>Relay URL <span class="tip" tabindex="0" data-tip="Address of the LAN relay (Tools/lan-relay/relay.py), e.g. on a Raspberry Pi. It only helps browsers set up a direct WebRTC connection to this node; pages never pass through it."></span></label>
+    <input name="TunnelSettings[@key].RelayUrl" value="@settings.RelayUrl" placeholder="https://192.168.1.5:8443" class="mono" />
+</div>
+<div class="cols">
+    <div class="f">
+        <label>Relay CA fingerprint <span class="tip" tabindex="0" data-tip="SHA-256 fingerprint of the relay's certificate authority, as shown on the relay's start page. Empty: any certificate is accepted."></span></label>
+        <input name="TunnelSettings[@key].CaFingerprint" value="@settings.CaFingerprint" class="mono" />
+    </div>
+    <div class="f">
+        <label>Join Key <span class="tip" tabindex="0" data-tip="Only if the relay has join_key set."></span></label>
+        <input name="TunnelSettings[@key].JoinKey" value="@settings.JoinKey" type="password" />
+    </div>
+</div>
+<div class="cols">
+    <div class="f">
+        <label>This node on the LAN <span class="tip" tabindex="0" data-tip="Where browsers go when a direct WebRTC connection can't be made, e.g. http://192.168.1.20:5000. Empty: worked out automatically (only if the web server listens on the LAN)."></span></label>
+        <input name="TunnelSettings[@key].DirectUrl" value="@settings.DirectUrl" placeholder="http://192.168.1.20:5000" class="mono" />
+    </div>
+    <div class="f">
+        <label>Relay STUN port</label>
+        <input name="TunnelSettings[@key].RelayStunPort" value="@settings.RelayStunPort" type="number" min="1" max="65535" />
+    </div>
+</div>

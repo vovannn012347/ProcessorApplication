@@ -307,6 +307,13 @@
     // ---------- fallback: plain HTTP through the tunnel ----------
     async function plain(reason) {
         plainMode = true;
+        // Page from a LAN relay: the relay never carries pages, it only gives directions to the node's own address
+        if (cfg.fallbackUrl) {
+            try { if (swReg) await swReg.unregister(); } catch (e) { }
+            showWait('No direct connection (' + reason + '). Opening the clinic node\'s own address…', false);
+            location.replace(cfg.fallbackUrl.replace(/\/$/, '') + location.pathname + location.search + location.hash);
+            return;
+        }
         if (!cfg.fallback) {
             showWait('A direct connection to the clinic node could not be made (' + reason + ').', true);
             return;

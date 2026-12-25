@@ -30,12 +30,6 @@ public sealed class BrowserRtcMiddleware
     private readonly PortalState _portal;
     private readonly ILogger<BrowserRtcMiddleware> _logger;
 
-    private static readonly Lazy<string> StubJs = new(() => ReadResource("BrowserRtc.stub.js"));
-    private static readonly Lazy<string> ServiceWorkerJs = new(() => ReadResource("BrowserRtc.sw.js"));
-    private static readonly Lazy<string> StubHtml = new(() => ReadResource("BrowserRtc.stub.html"));
-    private static readonly Lazy<string> AssetVersion = new(() =>
-        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(StubJs.Value + ServiceWorkerJs.Value)))[..12]);
-
     public BrowserRtcMiddleware(RequestDelegate next, BrowserRtcService rtc, IOptionsMonitor<BrowserRtcSettings> settings,
         PortalState portal, ILogger<BrowserRtcMiddleware> logger)
     {
@@ -132,18 +126,7 @@ public sealed class BrowserRtcMiddleware
 
     private async Task ServeStubAsync(HttpContext ctx)
     {
-        var cfg = _settings.CurrentValue;
-        var config = JsonSerializer.Serialize(new
-        {
-            stun = cfg.StunServers ?? new List<string>(),
-            fallback = cfg.AllowHttpFallback,
-            timeout = Math.Clamp(cfg.ConnectTimeoutSeconds, 3, 60),
-            v = AssetVersion.Value,
-        });
-        // "</" can't end the script element from inside the JSON
-        string html = StubHtml.Value
-            .Replace("{{CONFIG}}", config.Replace("</", "<\\/"))
-            .Replace("{{V}}", AssetVersion.Value);
+        string html = BrowserRtcAssets.StubHtml(_settings.CurrentValue);
 
         var res = ctx.Response;
         res.StatusCode = 200;
@@ -162,7 +145,7 @@ public sealed class BrowserRtcMiddleware
             case "/stub.js":
                 res.ContentType = "application/javascript; charset=utf-8";
                 res.Headers.CacheControl = "no-cache";
-                await res.WriteAsync(StubJs.Value);
+                await res.WriteAsync(BrowserRtcAssets.StubJs);
                 return;
 
             case "/sw.js":
@@ -170,7 +153,7 @@ public sealed class BrowserRtcMiddleware
                 res.Headers.CacheControl = "no-cache";
                 // The worker lives under /__pa/ but must control the whole site
                 res.Headers["Service-Worker-Allowed"] = "/";
-                await res.WriteAsync(ServiceWorkerJs.Value);
+                await res.WriteAsync(BrowserRtcAssets.ServiceWorkerJs);
                 return;
 
             case "/offer":
@@ -216,14 +199,5 @@ public sealed class BrowserRtcMiddleware
     private sealed class OfferBody
     {
         public string? Sdp { get; set; }
-    }
-
-    private static string ReadResource(string name)
-    {
-        var asm = typeof(BrowserRtcMiddleware).Assembly;
-        using var stream = asm.GetManifestResourceStream(name)
-            ?? throw new InvalidOperationException($"Embedded resource {name} missing from {asm.GetName().Name}.");
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
     }
 }

@@ -1,0 +1,252 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+using ProviderlessModule.Configuration;
+using ProviderlessModule.Configuration.Tunnel;
+using ProviderlessModule.Infrastructure.Interfaces;
+using ProviderlessModule.Services.BrowserRtc;
+using ProviderlessModule.Services.Lan;
+using ProviderlessModule.Services.Tunnel.Provisioning;
+
+namespace ProviderlessModule.Services.Tunnel.Methods;
+
+/// <summary>
+/// "Tunnel" through a LAN relay (Tools/lan-relay/relay.py). The node registers its clinic id with the relay (signed
+/// with its provisioning key; the first key owns the id), uploads its stub page, and then waits for browsers' WebRTC
+/// offers with a long poll. Each offer is answered by <see cref="BrowserRtcService"/>; the browser then talks to this
+/// node over a direct data channel. The relay's clinic URL is reported like a tunnel URL (QR code, registry, P2P).
+/// </summary>
+public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
+{
+    private static readonly Regex LabelRegex = new("^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$", RegexOptions.Compiled);
+
+    private readonly IOptionsMonitor<LanRelaySettings> _settings;
+    private readonly IOptionsMonitor<BrowserRtcSettings> _rtcSettings;
+    private readonly BrowserRtcService _rtc;
+    private readonly INodeProvisioningIdentity _identity;
+    private readonly ILocalDataProvider _localData;
+    private readonly IServer _server;
+    private readonly ILogger<LanRelayTunnelProvider> _logger;
+    private CancellationTokenSource? _loopCts;
+    private HttpClient? _http;
+    private DateTime _lastPollOkUtc;
+
+    public LanRelayTunnelProvider(
+        IOptionsMonitor<LanRelaySettings> settings,
+        IOptionsMonitor<BrowserRtcSettings> rtcSettings,
+        BrowserRtcService rtc,
+        INodeProvisioningIdentity identity,
+        ILocalDataProvider localData,
+        IServer server,
+        ILogger<LanRelayTunnelProvider> logger)
+    {
+        _settings = settings;
+        _rtcSettings = rtcSettings;
+        _rtc = rtc;
+        _identity = identity;
+        _localData = localData;
+        _server = server;
+        _logger = logger;
+    }
+
+    public string Provider => TunnelProviderType.LanRelay;
+    public string? CurrentUrl { get; private set; }
+    public DateTime? LastStartTime { get; private set; }
+    public string CurrentBinaryPath => string.Empty;
+    public string DownloadUrl => string.Empty;
+    public bool IsRunning => _loopCts is { IsCancellationRequested: false } && DateTime.UtcNow - _lastPollOkUtc < TimeSpan.FromSeconds(90);
+
+    public async Task<string> StartTunnelAsync(int localPort, string scheme = "https", CancellationToken ct = default)
+    {
+        await StopTunnelAsync();
+        var cfg = _settings.CurrentValue;
+        if (!Uri.TryCreate(cfg.RelayUrl?.Trim(), UriKind.Absolute, out var relay) || (relay.Scheme != "https" && relay.Scheme != "http"))
+            throw new InvalidOperationException("LAN relay selected but its URL is not set (e.g. https://192.168.1.5:8443).");
+        relay = new Uri(relay.GetLeftPart(UriPartial.Authority) + "/");
+
+        string clinic = GetClinicLabel();
+        string? directUrl = string.IsNullOrWhiteSpace(cfg.DirectUrl) ? GuessDirectUrl() : cfg.DirectUrl.Trim();
+        var relayStun = new List<string> { $"stun:{relay.Host}:{cfg.RelayStunPort}" };
+
+        _http?.Dispose();
+        _http = PNodeSigner.CreateClient(cfg.CaFingerprint, TimeSpan.FromSeconds(70));
+
+        var reg = await RegisterAsync(relay, clinic, directUrl, relayStun, ct);
+        CurrentUrl = reg.Url;
+        LastStartTime = DateTime.Now;
+        _lastPollOkUtc = DateTime.UtcNow;
+
+        var stun = relayStun.Concat(reg.Stun ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        _loopCts = new CancellationTokenSource();
+        _ = PollLoopAsync(relay, clinic, directUrl, relayStun, stun, new Uri(reg.Url), _loopCts.Token);
+
+        _logger.LogInformation("[LAN relay] Clinic {Clinic} registered with {Relay}: browsers on the LAN open {Url} (fallback {Direct}).",
+            clinic, relay, reg.Url, directUrl ?? "none");
+        return reg.Url;
+    }
+
+    public Task StopTunnelAsync()
+    {
+        try { _loopCts?.Cancel(); } catch (ObjectDisposedException) { }
+        _loopCts = null;
+        CurrentUrl = null;
+        return Task.CompletedTask;
+    }
+
+    private async Task<RegisterResult> RegisterAsync(Uri relay, string clinic, string? directUrl, List<string> relayStun, CancellationToken ct)
+    {
+        var cfg = _settings.CurrentValue;
+        var assets = new Dictionary<string, string>
+        {
+            ["stub.html"] = BrowserRtcAssets.StubHtml(_rtcSettings.CurrentValue, relayStun, directUrl),
+            ["stub.js"] = BrowserRtcAssets.StubJs,
+            ["sw.js"] = BrowserRtcAssets.ServiceWorkerJs,
+        };
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { clinic, lanUrl = directUrl, assets, version = BrowserRtcAssets.Version });
+        using var request = PNodeSigner.Create(_identity, HttpMethod.Post, new Uri(relay, "/v1/nodes/register"), body, cfg.JoinKey);
+        using var response = await _http!.SendAsync(request, ct);
+        string text = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"LAN relay refused the registration ({(int)response.StatusCode}): {ErrorOf(text)}");
+        var result = JsonSerializer.Deserialize<RegisterResult>(text);
+        if (result == null || string.IsNullOrEmpty(result.Url)) throw new InvalidOperationException("LAN relay gave no clinic URL.");
+        return result;
+    }
+
+    private async Task PollLoopAsync(Uri relay, string clinic, string? directUrl, List<string> relayStun, List<string> stun, Uri clinicUrl, CancellationToken ct)
+    {
+        var delay = TimeSpan.FromSeconds(2);
+        var pollUri = new Uri(relay, $"/v1/nodes/{clinic}/poll?wait=25");
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var request = PNodeSigner.Create(_identity, HttpMethod.Get, pollUri, null, _settings.CurrentValue.JoinKey);
+                using var response = await _http!.SendAsync(request, ct);
+                string text = await response.Content.ReadAsStringAsync(ct);
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    // The relay restarted (it forgets uploaded stubs): register again
+                    _logger.LogInformation("[LAN relay] Relay lost our registration ({Error}); registering again.", ErrorOf(text));
+                    await RegisterAsync(relay, clinic, directUrl, relayStun, ct);
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"poll answered {(int)response.StatusCode}: {ErrorOf(text)}");
+
+                _lastPollOkUtc = DateTime.UtcNow;
+                delay = TimeSpan.FromSeconds(2);
+                var poll = JsonSerializer.Deserialize<PollResult>(text);
+                foreach (var offer in poll?.Offers ?? new List<RelayOffer>())
+                    _ = AnswerAsync(relay, clinic, offer, clinicUrl, stun, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("[LAN relay] {Message}; retrying in {Seconds} s.", ex.Message, (int)delay.TotalSeconds);
+                try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { break; }
+                delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 30));
+            }
+        }
+    }
+
+    private async Task AnswerAsync(Uri relay, string clinic, RelayOffer offer, Uri clinicUrl, List<string> stun, CancellationToken ct)
+    {
+        object body;
+        try
+        {
+            var result = await _rtc.AnswerAsync(offer.Sdp, clinicUrl.Authority, clinicUrl.Scheme, offer.Ip, ct, stun);
+            body = result.Sdp != null ? new { id = offer.Id, sdp = result.Sdp } : new { id = offer.Id, error = result.Error };
+        }
+        catch (Exception ex)
+        {
+            body = new { id = offer.Id, error = "The node could not answer: " + ex.Message };
+        }
+        try
+        {
+            using var request = PNodeSigner.Create(_identity, HttpMethod.Post, new Uri(relay, $"/v1/nodes/{clinic}/answer"),
+                JsonSerializer.SerializeToUtf8Bytes(body), _settings.CurrentValue.JoinKey);
+            using var response = await _http!.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+                _logger.LogInformation("[LAN relay] Answer to offer {Id} not taken ({Status}): the browser may have given up.", offer.Id, (int)response.StatusCode);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("[LAN relay] Sending the answer to offer {Id} failed: {Message}", offer.Id, ex.Message);
+        }
+    }
+
+    private string GetClinicLabel()
+    {
+        string raw = _localData.GetEncryptedMachineHash() ?? string.Empty;
+        string label = raw.Trim().Split('.')[0].ToLowerInvariant();
+        if (!LabelRegex.IsMatch(label))
+            throw new InvalidOperationException($"Clinic ID '{raw}' can't be used with the LAN relay (3-32 characters: a-z, 0-9, '-').");
+        return label;
+    }
+
+    /// <summary>
+    /// This node's address on the LAN (first non-loopback IPv4 of an interface that is up) with the port of a web
+    /// server binding that listens beyond localhost. Null if the web server only listens on localhost.
+    /// </summary>
+    private string? GuessDirectUrl()
+    {
+        var addresses = _server.Features.Get<IServerAddressesFeature>()?.Addresses ?? Array.Empty<string>();
+        Uri? binding = null;
+        foreach (var a in addresses)
+        {
+            if (!Uri.TryCreate(a.Replace("://+", "://0.0.0.0").Replace("://*", "://0.0.0.0"), UriKind.Absolute, out var u)) continue;
+            bool wildcard = u.Host is "0.0.0.0" or "[::]" or "::";
+            bool lan = IPAddress.TryParse(u.Host.Trim('[', ']'), out var ip) && !IPAddress.IsLoopback(ip);
+            if (wildcard || lan) { binding = u; if (u.Scheme == "http") break; }
+        }
+        if (binding == null) return null;
+        if (IPAddress.TryParse(binding.Host.Trim('[', ']'), out var bound) && !bound.Equals(IPAddress.Any) && !bound.Equals(IPAddress.IPv6Any))
+            return $"{binding.Scheme}://{binding.Host}:{binding.Port}";
+
+        var lanIp = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(u => u.Address)
+            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a) && !a.ToString().StartsWith("169.254."));
+        return lanIp == null ? null : $"{binding.Scheme}://{lanIp}:{binding.Port}";
+    }
+
+    private static string ErrorOf(string json)
+    {
+        try { return JsonDocument.Parse(json).RootElement.GetProperty("error").GetString() ?? json; }
+        catch { return json.Length > 200 ? json[..200] : json; }
+    }
+
+    public void Dispose()
+    {
+        try { _loopCts?.Cancel(); } catch { }
+        _http?.Dispose();
+    }
+
+    private sealed class RegisterResult
+    {
+        [JsonPropertyName("url")] public string Url { get; set; } = "";
+        [JsonPropertyName("stun")] public List<string>? Stun { get; set; }
+    }
+
+    private sealed class PollResult
+    {
+        [JsonPropertyName("offers")] public List<RelayOffer>? Offers { get; set; }
+    }
+
+    private sealed class RelayOffer
+    {
+        [JsonPropertyName("id")] public string Id { get; set; } = "";
+        [JsonPropertyName("sdp")] public string Sdp { get; set; } = "";
+        [JsonPropertyName("ip")] public string? Ip { get; set; }
+    }
+}

@@ -108,6 +108,8 @@ public class ProviderlessModuleEntryPoint : IModule
 
         services.AddSingleton<ITunnelProvider, CloudflareTunnelProvider>();
         services.AddSingleton<ITunnelProvider, CloudflareWorkerTunnelProvider>();
+        services.AddModuleSettings<LanRelaySettings>(config, ModuleId);
+        services.AddSingleton<ITunnelProvider, LanRelayTunnelProvider>();
         //services.AddHttpClient<ITunnelProvider, CloudflareTunnelProvider>();
 
         //services.AddSingleton<ITunnelProvider, NgrokTunnelProvider>();
@@ -134,6 +136,8 @@ public class ProviderlessModuleEntryPoint : IModule
 
         services.AddSingleton<IUrlRegistry, NoneRegistry>();
         services.AddSingleton<IUrlRegistry, GitHubRegistry>(); // Communicates with GitHub API
+        services.AddModuleSettings<LanRegistrySettings>(config, ModuleId);
+        services.AddSingleton<IUrlRegistry, LanRegistry>();    // LAN registry (Tools/lan-relay/registry.py)
         //services.AddHttpClient<IUrlRegistry, GoogleDocsHubRegistry>();
         //services.AddHttpClient<IUrlRegistry, RestHubRegistry>();
 

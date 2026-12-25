@@ -45,7 +45,9 @@ public sealed class BrowserRtcService : BackgroundService
     /// Takes a browser's offer (with all its ICE candidates: the stub waits for gathering) and returns our answer,
     /// with the candidates we gathered within IceGatherTimeoutMs.
     /// </summary>
-    public async Task<AnswerResult> AnswerAsync(string offerSdp, string host, string scheme, string? clientIp, CancellationToken ct)
+    /// <param name="extraStun">STUN servers to use besides the configured ones (a LAN relay's own).</param>
+    public async Task<AnswerResult> AnswerAsync(string offerSdp, string host, string scheme, string? clientIp, CancellationToken ct,
+        IEnumerable<string>? extraStun = null)
     {
         var cfg = _settings.CurrentValue;
         if (!cfg.Enabled) return new AnswerResult(404, null, "Browser WebRTC access is turned off on this node.");
@@ -57,9 +59,10 @@ public sealed class BrowserRtcService : BackgroundService
 
         var rtcConfig = new RTCConfiguration
         {
-            iceServers = (cfg.StunServers ?? new List<string>())
+            iceServers = (extraStun ?? Enumerable.Empty<string>()).Concat(cfg.StunServers ?? new List<string>())
                 .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Select(s => new RTCIceServer { urls = s.Trim() }).ToList()
+                .Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(s => new RTCIceServer { urls = s }).ToList()
         };
         var pc = new RTCPeerConnection(rtcConfig);
         var session = new BrowserRtcSession(pc, bridge, host, scheme, clientIp, _logger);

@@ -32,4 +32,7 @@ public class LanRelaySettings : ITunnelSettings
 
     /// <summary>UDP port of the relay's STUN server.</summary>
     public int RelayStunPort { get; set; } = 3478;
+
+    /// <summary>Idle connections kept open to the relay for browsers (tunnel mode). A browser opens up to ~6 at once.</summary>
+    public int PoolSize { get; set; } = 8;
 }

@@ -41,6 +41,13 @@ public sealed class BrowserRtcService : BackgroundService
 
     public sealed record AnswerResult(int Status, string? Sdp, string? Error);
 
+    /// <summary>STUN servers added to the configured ones while a tunnel provides its own (the LAN relay's).</summary>
+    public IReadOnlyList<string> ExtraStun { get; set; } = Array.Empty<string>();
+
+    /// <summary>Loopback base address of this node's web server, once Kestrel has started.</summary>
+    public Uri? LocalAppBase { get { GetBridge(); return _localBase; } }
+    private Uri? _localBase;
+
     /// <summary>
     /// Takes a browser's offer (with all its ICE candidates: the stub waits for gathering) and returns our answer,
     /// with the candidates we gathered within IceGatherTimeoutMs.
@@ -54,6 +61,7 @@ public sealed class BrowserRtcService : BackgroundService
         if (_sessions.Count >= Math.Max(1, cfg.MaxSessions))
             return new AnswerResult(503, null, $"Too many browser connections ({_sessions.Count}).");
 
+        extraStun ??= ExtraStun;
         var bridge = GetBridge();
         if (bridge == null) return new AnswerResult(503, null, "The node's web server address is not known yet.");
 
@@ -146,6 +154,7 @@ public sealed class BrowserRtcService : BackgroundService
                 if (best == null || (best.Scheme == "https" && candidate.Scheme == "http")) best = candidate;
             }
             if (best == null) return null;
+            _localBase = best;
             _bridge = new BrowserRtcBridge(best, BridgeSecret);
             _logger.LogInformation("[Browser RTC] Requests from browser data channels go to {Base}.", best);
             return _bridge;

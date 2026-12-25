@@ -20,10 +20,13 @@ using ProviderlessModule.Services.Tunnel.Provisioning;
 namespace ProviderlessModule.Services.Tunnel.Methods;
 
 /// <summary>
-/// "Tunnel" through a LAN relay (Tools/lan-relay/relay.py). The node registers its clinic id with the relay (signed
-/// with its provisioning key; the first key owns the id), uploads its stub page, and then waits for browsers' WebRTC
-/// offers with a long poll. Each offer is answered by <see cref="BrowserRtcService"/>; the browser then talks to this
-/// node over a direct data channel. The relay's clinic URL is reported like a tunnel URL (QR code, registry, P2P).
+/// Tunnel through a clinic relay (Tools/lan-relay/relay.py). The node registers its clinic id with the relay (signed
+/// with its provisioning key; the first key owns the id, and only from the clinic's own network).
+/// Relay in tunnel mode: the node gets a certificate for its clinic address (its own key, signed by the relay's CA)
+/// and keeps connections open to the relay; browsers' TLS connections come through them undecrypted
+/// (<see cref="LanRelayTunnel"/>), so the node serves its stub and pages itself, like behind Cloudflare/ngrok.
+/// Relay in signal mode: the node uploads its stub and answers browsers' WebRTC offers from a long poll.
+/// The relay's clinic URL is reported like a tunnel URL (QR code, registry, P2P).
 /// </summary>
 public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
 {
@@ -37,6 +40,7 @@ public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
     private readonly IServer _server;
     private readonly ILogger<LanRelayTunnelProvider> _logger;
     private CancellationTokenSource? _loopCts;
+    private LanRelayTunnel? _tunnel;
     private HttpClient? _http;
     private DateTime _lastPollOkUtc;
 
@@ -63,7 +67,8 @@ public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
     public DateTime? LastStartTime { get; private set; }
     public string CurrentBinaryPath => string.Empty;
     public string DownloadUrl => string.Empty;
-    public bool IsRunning => _loopCts is { IsCancellationRequested: false } && DateTime.UtcNow - _lastPollOkUtc < TimeSpan.FromSeconds(90);
+    public bool IsRunning => _loopCts is { IsCancellationRequested: false } &&
+                             DateTime.UtcNow - (_tunnel?.LastOkUtc ?? _lastPollOkUtc) < TimeSpan.FromSeconds(90);
 
     public async Task<string> StartTunnelAsync(int localPort, string scheme = "https", CancellationToken ct = default)
     {
@@ -87,17 +92,78 @@ public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
 
         var stun = relayStun.Concat(reg.Stun ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         _loopCts = new CancellationTokenSource();
-        _ = PollLoopAsync(relay, clinic, directUrl, relayStun, stun, new Uri(reg.Url), _loopCts.Token);
 
-        _logger.LogInformation("[LAN relay] Clinic {Clinic} registered with {Relay}: browsers on the LAN open {Url} (fallback {Direct}).",
-            clinic, relay, reg.Url, directUrl ?? "none");
+        if (reg.Tunnel)
+        {
+            string host = new Uri(reg.Url).Host;
+            var cert = await LanRelayCertificate.EnsureAsync(host, csr => RequestCertificateAsync(relay, clinic, csr, ct));
+            _rtc.ExtraStun = stun;
+            StartPassThrough(relay, clinic, cert);
+            _ = RenewLoopAsync(relay, clinic, host, cert, _loopCts.Token);
+            _logger.LogInformation("[LAN relay] Clinic {Clinic} registered with {Relay}: browsers open {Url}, passed through encrypted to this node.",
+                clinic, relay, reg.Url);
+        }
+        else
+        {
+            _ = PollLoopAsync(relay, clinic, directUrl, relayStun, stun, new Uri(reg.Url), _loopCts.Token);
+            _logger.LogInformation("[LAN relay] Clinic {Clinic} registered with {Relay} (signal mode): browsers open {Url} (fallback {Direct}).",
+                clinic, relay, reg.Url, directUrl ?? "none");
+        }
         return reg.Url;
+    }
+
+    private void StartPassThrough(Uri relay, string clinic, System.Security.Cryptography.X509Certificates.X509Certificate2 cert)
+    {
+        var cfg = _settings.CurrentValue;
+        _tunnel?.Dispose();
+        _tunnel = new LanRelayTunnel(relay, clinic, cfg.CaFingerprint, cfg.JoinKey, _identity, cert, () => _rtc.LocalAppBase,
+            cfg.PoolSize, _logger);
+        _tunnel.Start();
+    }
+
+    /// <summary>Checks the certificate daily; a renewed one replaces the pass-through connections.</summary>
+    private async Task RenewLoopAsync(Uri relay, string clinic, string host,
+        System.Security.Cryptography.X509Certificates.X509Certificate2 cert, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(TimeSpan.FromHours(24), ct); } catch (OperationCanceledException) { return; }
+            try
+            {
+                var fresh = await LanRelayCertificate.EnsureAsync(host, csr => RequestCertificateAsync(relay, clinic, csr, ct));
+                if (fresh.Thumbprint != cert.Thumbprint)
+                {
+                    _logger.LogInformation("[LAN relay] Certificate for {Host} renewed until {Until:d}.", host, fresh.NotAfter);
+                    cert = fresh;
+                    StartPassThrough(relay, clinic, cert);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogWarning("[LAN relay] Renewing the certificate failed: {Message}", ex.Message);
+            }
+        }
+    }
+
+    private async Task<string> RequestCertificateAsync(Uri relay, string clinic, string csrPem, CancellationToken ct)
+    {
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { csr = csrPem });
+        using var request = PNodeSigner.Create(_identity, HttpMethod.Post, new Uri(relay, $"/v1/nodes/{clinic}/cert"), body, _settings.CurrentValue.JoinKey);
+        using var response = await _http!.SendAsync(request, ct);
+        string text = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"LAN relay did not issue a certificate ({(int)response.StatusCode}): {ErrorOf(text)}");
+        return JsonDocument.Parse(text).RootElement.GetProperty("chain").GetString()
+               ?? throw new InvalidOperationException("LAN relay sent no certificate.");
     }
 
     public Task StopTunnelAsync()
     {
         try { _loopCts?.Cancel(); } catch (ObjectDisposedException) { }
         _loopCts = null;
+        _tunnel?.Dispose();
+        _tunnel = null;
+        _rtc.ExtraStun = Array.Empty<string>();
         CurrentUrl = null;
         return Task.CompletedTask;
     }
@@ -229,6 +295,7 @@ public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
     public void Dispose()
     {
         try { _loopCts?.Cancel(); } catch { }
+        _tunnel?.Dispose();
         _http?.Dispose();
     }
 
@@ -236,6 +303,7 @@ public sealed class LanRelayTunnelProvider : ITunnelProvider, IDisposable
     {
         [JsonPropertyName("url")] public string Url { get; set; } = "";
         [JsonPropertyName("stun")] public List<string>? Stun { get; set; }
+        [JsonPropertyName("tunnel")] public bool Tunnel { get; set; }
     }
 
     private sealed class PollResult

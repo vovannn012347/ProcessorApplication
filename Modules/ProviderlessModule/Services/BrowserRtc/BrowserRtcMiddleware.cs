@@ -145,7 +145,7 @@ public sealed class BrowserRtcMiddleware
 
     private async Task ServeStubAsync(HttpContext ctx)
     {
-        string html = BrowserRtcAssets.StubHtml(_settings.CurrentValue);
+        string html = BrowserRtcAssets.StubHtml(_settings.CurrentValue, _rtc.ExtraStun);
 
         var res = ctx.Response;
         res.StatusCode = 200;

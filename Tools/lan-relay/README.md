@@ -1,26 +1,37 @@
-# LAN relay and LAN registry
+# Clinic relay and LAN registry
 
-Two small Python programs (standard library only, plus the `openssl` command) that let clinics on one
-network reach each other's ProcessorApplication nodes **without internet**. A Raspberry Pi is enough.
+Two small Python programs (standard library only, plus the `openssl` command) that let browsers reach
+ProcessorApplication nodes through a machine the clinic controls, with or without internet. A Raspberry Pi is
+enough. Nodes may sit behind NAT: they connect out to the relay, like the cloudflared/ngrok agents.
 
 | Program       | Port(s)                         | What it does |
 |---------------|---------------------------------|--------------|
-| `relay.py`    | 8443 (HTTPS), 3478/udp (STUN); 9100–9199 only without a domain | Serves each clinic's browser stub on its own origin (`<clinic>.<domain>`, or its own port) and passes the WebRTC offer/answer between the browser and the node. Also a STUN server. |
-| `registry.py` | 8444 (HTTPS)                    | LAN version of the public registry: clinic id → node address, encrypted with the clinic secret. Its start page opens the QR links. |
+| `relay.py`    | 8443 (HTTPS), 3478/udp (STUN); 9100–9199 only without a domain | Blind tunnel: each clinic has its own address (`<clinic>.<domain>`, or its own port); browsers' TLS connections are passed through to the clinic's node without being decrypted. Also the STUN server for the direct WebRTC channel, and the CA. |
+| `registry.py` | 8444 (HTTPS)                    | Clinic id → node address, encrypted with the clinic secret. Its start page opens the QR links and decrypts them in the browser. |
+
+## How a browser gets to a clinic
+
+1. The QR code opens `https://<pi>:8444/#<alias>:<secret>`. The part after `#` never leaves the browser; the page
+   fetches the encrypted entry, decrypts it with the secret and goes to the clinic's address.
+2. The relay reads only the server name of the browser's TLS connection and hands the still-encrypted connection to
+   the clinic node, over one of the connections the node keeps open (keepalive every 25 s).
+3. TLS ends on the node, with the node's own key. The node serves the stub page itself, exactly as through
+   Cloudflare/ngrok: the stub opens a direct WebRTC channel (the Pi is its STUN server) and switches to it.
+4. If WebRTC can't connect, or the user switches to plain HTTPS with the button bottom right, pages keep going
+   through the same pass-through, still encrypted end to end.
 
 ## What the relay can and cannot see
 
-The relay is a "blind" signaling helper. It sees:
+- It sees: which clinic a browser connects to, when, from which address, and how many bytes; WebRTC addresses.
+- It cannot see: pages, requests, cookies, passwords or patient data. The node's private TLS key is made on the
+  node; the relay only signs its certificate request.
+- Limit: whoever controls the Pi controls the CA, so a tampered Pi could issue a false certificate and intercept.
+  Keep it patched, physically secure and without remote administration. Nothing can be changed remotely: settings
+  only on the machine itself, and a **new clinic can only be enrolled from the clinic's own network**
+  (`enroll_networks`). After that the node can renew and connect from anywhere, signed with its key.
 
-- the stub page, script and service worker (pushed by the node, the same for everyone);
-- the WebRTC offer and answer (SDP: addresses, ports and DTLS fingerprints).
-
-It never sees pages, requests, cookies or patient data. Those go over the direct, DTLS-encrypted data channel
-between the browser and the node. A compromised relay could serve a modified stub, so keep the Pi patched and
-locked down; the registry only stores ciphertext.
-
-If a browser can't make a direct connection, the stub sends it to the node's own LAN address over plain HTTP(S)
-(the "This node on the LAN" setting on the node).
+`"mode": "signal"` keeps the older behaviour: the relay serves the node's stub and passes only WebRTC offers and
+answers; when WebRTC fails, the browser is sent to the node's own LAN address ("This node on the LAN").
 
 ## Install (Raspberry Pi OS / Debian / Ubuntu)
 
@@ -41,9 +52,9 @@ sudo -u lanrelay python3 relay.py      # Ctrl+C after it prints "relay on https:
 sudo -u lanrelay python3 registry.py   # same
 ```
 
-This writes `relay.json`, `registry.json` and `certs/` (local CA + server certificate). Both programs share the CA.
-The server certificate covers every LAN address of the Pi plus anything in `"names"`; it is reissued on its own
-when the addresses change or it nears expiry.
+This writes `relay.json`, `registry.json` and `certs/` (the local CA and each program's server certificate).
+The server certificates cover every LAN address of the Pi plus anything in `"names"`; they are reissued on their
+own when the addresses change or near expiry. Node certificates (397 days) are renewed by the nodes themselves.
 
 ### systemd
 
@@ -74,7 +85,8 @@ sudo systemctl enable --now lan-relay lan-registry
 journalctl -u lan-relay -f
 ```
 
-Firewall: open TCP 8443, 8444, 9100–9199 and UDP 3478.
+Firewall: open TCP 8443, 8444 (and 9100–9199 without a domain) and UDP 3478. For access from outside the clinic,
+forward those ports on the router to the Pi; nodes elsewhere then connect out to it.
 
 ## Trust the CA on each computer
 
@@ -94,8 +106,9 @@ Can be pushed by group policy in a domain.
 
 Settings → Portal access:
 
-- **Tunnel: LAN relay.** Relay URL `https://<pi>:8443`, Relay CA fingerprint (from the start page), Join Key if set,
-  "This node on the LAN" (e.g. `http://192.168.1.20:5000`; leave empty to detect it automatically).
+- **Tunnel: LAN relay.** Relay URL `https://<pi>:8443`, Relay CA fingerprint (from the start page), Join Key if set.
+  The first start must be on the clinic's own network (enrollment). The node keeps "Open connections" (default 8)
+  to the relay; its TLS key is in `Module_Data/Portal/keys/lanrelay_tls.key` (never share it).
 - **Registry: LAN registry.** Registry URL `https://<pi>:8444`, the same CA fingerprint.
 
 The node gets its own clinic address, e.g. `https://192.168.1.5:9100/`. The QR code opens
@@ -107,8 +120,8 @@ Every clinic needs its own browser origin, so service workers and sessions of cl
 
 - **With a domain** (recommended): set `"domain": "pa.lan"` in `relay.json` and add a wildcard DNS entry on the
   router, `*.pa.lan → <pi address>` (dnsmasq/OpenWrt/Pi-hole: `address=/pa.lan/192.168.1.5`; MikroTik: static DNS
-  regex). Clinics are then `https://<clinic-id>.pa.lan:8443/` on the one main port, told apart by the Host header,
-  and the certificate covers `*.pa.lan`. Any other name under the domain (e.g. `relay.pa.lan`) shows the start page.
+  regex). Clinics are then `https://<clinic-id>.pa.lan:8443/` on the one main port, told apart by the TLS server
+  name; each node's certificate covers only its own name. Any other name under the domain (e.g. `relay.pa.lan`) shows the start page.
 - **Without DNS** (bare IP): each clinic gets a port from `clinic_ports`; the relay only remembers which clinic is
   on which port.
 
@@ -128,7 +141,10 @@ Every clinic needs its own browser origin, so service workers and sessions of cl
 | `join_key` | `""` | If set, nodes must send it to register. |
 | `claim_ttl_days` | 30 | A clinic id belongs to the first node key that registers it; another key can take it over after this many days of silence. |
 | `list_clinics` | true | Show the clinic list on the start page. |
-| `offer_timeout_seconds` | 30 | How long a browser waits for the node to answer. |
+| `mode` | `tunnel` | `tunnel`: blind pass-through to the node. `signal`: the relay serves stubs and passes WebRTC offers only. |
+| `enroll_networks` | private ranges | Where a new clinic id may be enrolled from (the clinic's own network). |
+| `pool_wait_seconds` | 10 | How long a browser connection waits for a free node connection. |
+| `offer_timeout_seconds` | 30 | Signal mode: how long a browser waits for the node to answer. |
 
 `registry.json`: `bind`, `port` (8444), `names`, `tls`, `cert_dir`, `data_file`, `join_key`, `claim_ttl_days`.
 

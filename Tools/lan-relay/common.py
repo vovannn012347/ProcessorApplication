@@ -26,12 +26,29 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     ssl_ctx = None
 
+    # Optional router(raw_socket, addr) -> socket to serve here, or None when it took the connection over
+    # (the relay passes clinics' TLS connections through to their nodes without decrypting them)
+    router = None
+
     def get_request(self):
         sock, addr = self.socket.accept()
         sock.settimeout(90)   # long polls wait up to 50 s, offers up to offer_timeout_seconds
-        if self.ssl_ctx:
+        if self.ssl_ctx and not self.router:
             sock = self.ssl_ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
         return sock, addr
+
+    def process_request_thread(self, request, client_address):
+        try:
+            if self.router:
+                request = self.router(request, client_address)
+                if request is None:
+                    return
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            if request is not None:
+                self.shutdown_request(request)
 
     def handle_error(self, request, client_address):
         err = sys.exc_info()[1]

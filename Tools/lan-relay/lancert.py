@@ -109,6 +109,47 @@ def ensure_certs(cert_dir, names, server="server"):
     return chain, srv_key, ca_crt
 
 
+def san_line(names):
+    sans = []
+    for n in sorted(set(n for n in names if n)):
+        try:
+            ipaddress.ip_address(n)
+            sans.append("IP:" + n)
+        except ValueError:
+            sans.append("DNS:" + n)
+    return ",".join(sans)
+
+
+def sign_csr(cert_dir, csr_pem, names, days=397):
+    """Issues a server certificate for a node's own key (its CSR) under the local CA, for exactly these names
+    (whatever names the CSR asks for are ignored). Returns the PEM chain: certificate + CA. Raises ValueError."""
+    if "BEGIN CERTIFICATE REQUEST" not in csr_pem or len(csr_pem) > 16384:
+        raise ValueError("not a certificate request")
+    work = tempfile.mkdtemp(dir=cert_dir)
+    try:
+        with open(os.path.join(work, "node.csr"), "w") as f:
+            f.write(csr_pem)
+        with open(os.path.join(work, "node.ext"), "w") as f:
+            f.write("basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                    "extendedKeyUsage=serverAuth\nsubjectAltName=" + san_line(names) + "\n")
+        r = subprocess.run(["openssl", "req", "-in", "node.csr", "-noout", "-verify"], cwd=work,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            raise ValueError("certificate request signature is not valid")
+        r = subprocess.run(["openssl", "x509", "-req", "-in", "node.csr", "-CA", os.path.abspath(os.path.join(cert_dir, "ca.crt")),
+                            "-CAkey", os.path.abspath(os.path.join(cert_dir, "ca.key")), "-CAcreateserial",
+                            "-CAserial", os.path.abspath(os.path.join(cert_dir, "ca.srl")),
+                            "-out", "node.crt", "-days", str(days), "-sha256", "-extfile", "node.ext",
+                            "-subj", "/CN=" + sorted(names)[0]], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            raise ValueError("openssl could not sign: " + r.stderr.decode(errors="replace")[:300])
+        return open(os.path.join(work, "node.crt")).read().rstrip() + "\n" + open(os.path.join(cert_dir, "ca.crt")).read()
+    finally:
+        for name in os.listdir(work):
+            os.remove(os.path.join(work, name))
+        os.rmdir(work)
+
+
 def ca_fingerprint(ca_crt):
     """SHA-256 fingerprint of the CA certificate (to compare on a device before trusting it)."""
     import hashlib

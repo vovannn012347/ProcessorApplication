@@ -1,35 +1,36 @@
 #!/usr/bin/env python3
 """
-LAN relay for clinic nodes: STUN server + WebRTC connection setup ("signaling"), Python 3 standard library only.
-Runs on a Raspberry Pi or any always-on machine with a fixed LAN address.
+Clinic relay: blind tunnel + STUN server + registry companion, Python 3 standard library only.
+Runs on a Raspberry Pi or any always-on machine with a fixed address; clinic nodes may sit behind NAT.
 
-It is a blind helper: it never carries pages or data. A browser on the LAN opens https://<relay>:<clinic port>/,
-gets the node's own stub page (the node uploads it when it registers), and the stub's WebRTC offer goes to the node
-through this relay; the answer comes back the same way. Everything after that travels over a direct, encrypted
-WebRTC data channel between the browser and the node. If WebRTC can't connect, the stub sends the browser to the
-node's own LAN address ("directions"), not through the relay.
+mode "tunnel" (default): each clinic has its own address on the relay. A browser's TLS connection to it is passed
+  through untouched to the clinic's node, over a connection the node keeps open to the relay (keepalive pings, like
+  the cloudflared/ngrok agents). TLS ends on the node with the node's own key, so the relay cannot read pages,
+  cookies or passwords. The node serves its stub itself; the stub then sets up a direct WebRTC channel (with this
+  relay as STUN server) and falls back to plain HTTPS through the same pass-through.
+mode "signal": the relay serves the node's stub and only passes WebRTC offers/answers (no plain fallback here).
 
   python3 relay.py                      # first start writes relay.json and certs/ next to this file
   python3 relay.py --config /etc/clinic-relay/relay.json
 
-Endpoints on the main port (default 8443):
+Endpoints on the main port (default 8443), all node calls signed (PNODE-V1, the node's provisioning key):
   GET  /                                 start page: CA certificate download, connected clinics
   GET  /ca.crt                           the relay's CA certificate (install once per device)
-  POST /v1/nodes/register                node registers its clinic id (signed, PNODE-V1)
-  GET  /v1/nodes/<clinic>/poll?wait=25   node waits for browser offers (signed)
-  POST /v1/nodes/<clinic>/answer         node's answer to one offer (signed)
-Each registered clinic gets its own browser origin, so service workers and sessions of clinics never mix:
-  - with "domain" set (e.g. "pa.lan", needs a wildcard DNS entry *.pa.lan -> this machine): https://<clinic>.pa.lan:<port>/
-    on the main port, told apart by the Host header;
+  POST /v1/nodes/register                node registers its clinic id; enrolling a NEW id only from enroll_networks
+  POST /v1/nodes/<clinic>/cert           node's CSR -> certificate for its clinic address (its key stays on the node)
+  POST /v1/nodes/<clinic>/attach         node's idle connection for pass-through (tunnel mode)
+  GET  /v1/nodes/<clinic>/poll?wait=25   node waits for browser offers (signal mode)
+  POST /v1/nodes/<clinic>/answer         node's answer to one offer (signal mode)
+Each clinic has its own browser origin, so service workers and sessions of clinics never mix:
+  - with "domain" set (e.g. "pa.lan", needs wildcard DNS *.pa.lan -> this machine): https://<clinic>.pa.lan:<port>/
+    on the main port, told apart by the TLS server name (tunnel) or Host header (signal);
   - without it (bare IP, no DNS): https://<relay ip>:<clinic port>/, one port per clinic from clinic_ports.
-On that origin:
-  GET  /...                              the node's stub page (for top-level page loads)
-  GET  /__pa/stub.js, /__pa/sw.js        the node's stub script and service worker
-  POST /__pa/offer                       a browser's WebRTC offer, answered by the node
 UDP <stun_port> (default 3478): STUN binding (RFC 5389), so browsers and nodes learn their addresses.
+Nothing here can be changed remotely: configuration only on this machine, new clinics only from the local network.
 """
 import argparse
 import html
+import ipaddress
 import json
 import os
 import re
@@ -45,6 +46,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import lancert  # noqa: E402
+import passthrough  # noqa: E402
 import pnode  # noqa: E402
 from common import BaseHandler, Server, load_config, log, now_iso, tls_context  # noqa: E402
 
@@ -62,6 +64,14 @@ DEFAULTS = {
     "list_clinics": True,
     "offer_timeout_seconds": 30,
     "domain": "",
+    # "tunnel": clinic addresses are passed through to the node, which terminates TLS itself (the relay can't read
+    #           anything); nodes behind NAT keep outbound connections open, like the cloudflared/ngrok agents.
+    # "signal": the relay serves the node's stub and only passes WebRTC offers and answers.
+    "mode": "tunnel",
+    # A new clinic id (or taking over an expired one) only from these networks: the clinic's own site.
+    # Renewals and attachments are accepted from anywhere, signed by the key that enrolled the clinic.
+    "enroll_networks": ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"],
+    "pool_wait_seconds": 10,
 }
 
 CLINIC_ID = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$")
@@ -147,10 +157,11 @@ class Clinic:
         self.offers = {}
         self.last_poll = 0.0
         self.server = None
+        self.pool = passthrough.Pool()
 
     @property
     def online(self):
-        return time.time() - self.last_poll < 60
+        return time.time() - self.last_poll < 60 or self.pool.online
 
 
 class Relay:
@@ -188,10 +199,26 @@ class Relay:
                 return p
         raise RuntimeError("no free clinic port left in clinic_ports")
 
-    def claim(self, clinic_id, fp):
-        """First key to register a clinic id owns it; a claim not renewed for claim_ttl_days can be taken over."""
+    def may_enroll(self, ip):
+        try:
+            addr = ipaddress.ip_address(ip.split("%")[0])
+            if addr.version == 6 and addr.ipv4_mapped:
+                addr = addr.ipv4_mapped
+            return any(addr in ipaddress.ip_network(n, strict=False) for n in self.cfg["enroll_networks"])
+        except ValueError:
+            return False
+
+    @property
+    def tunnel(self):
+        return self.cfg["mode"] == "tunnel"
+
+    def claim(self, clinic_id, fp, client_ip):
+        """First key to register a clinic id owns it; a claim not renewed for claim_ttl_days can be taken over.
+        Enrolling (a new id or a takeover) is only allowed from enroll_networks: at the clinic's own site."""
         with self.lock:
             rec = self.state["clinics"].get(clinic_id)
+            if (not rec or rec["owner"] != fp) and not self.may_enroll(client_ip):
+                raise pnode.SignatureError(403, "a clinic can only be enrolled from the clinic's own network")
             if rec and rec["owner"] != fp:
                 last = datetime.strptime(rec.get("last_seen", "1970-01-01T00:00:00Z"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
                 age_days = (datetime.now(timezone.utc) - last).total_seconds() / 86400
@@ -221,7 +248,8 @@ class Relay:
                 c = Clinic(clinic_id, port)
                 self.clinics[clinic_id] = c
                 if port:
-                    c.server = self.start_server(port, lambda *a, clinic=c: ClinicHandler(*a, relay=self, clinic=clinic))
+                    c.server = self.start_server(port, lambda *a, clinic=c: ClinicHandler(*a, relay=self, clinic=clinic),
+                                                 router=(lambda s, a, clinic=c: self.pass_through(clinic, s, a)) if self.tunnel else None)
                     log(f"clinic {clinic_id} on port {port}")
                 else:
                     log(f"clinic {clinic_id} at {self.clinic_url(c, '')}")
@@ -242,9 +270,39 @@ class Relay:
             return False, None
         return True, self.clinics.get(host[:-len(self.domain) - 1])
 
-    def start_server(self, port, handler_factory, block=False):
+    def pass_through(self, clinic, sock, addr):
+        """Hands a browser's connection to the clinic's node untouched. Returns None: the connection is taken."""
+        if not clinic.pool.hand_over(sock, addr[0], self.cfg["pool_wait_seconds"]):
+            log(f"{clinic.id}: no connection from the node free; browser {addr[0]} dropped")
+            passthrough._close(sock)
+        return None
+
+    def route_main(self, sock, addr):
+        """Main port: a TLS connection whose server name is a clinic goes through to that node; the rest is served here."""
+        if self.tunnel and self.domain and self.ssl_ctx:
+            try:
+                _, name = passthrough.peek_client_hello(sock)
+            except OSError:
+                passthrough._close(sock)
+                return None
+            is_clinic, clinic = self.host_clinic(name or "")
+            if is_clinic and clinic is not None:
+                return self.pass_through(clinic, sock, addr)
+        sock.settimeout(90)
+        if self.ssl_ctx:
+            return self.ssl_ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock
+
+    def node_names(self, clinic, host):
+        """Names on a node's certificate: its clinic address (port mode: the relay's own names; the port tells clinics apart)."""
+        if self.domain:
+            return [f"{clinic.id}.{self.domain}"]
+        return sorted(set(list(self.cfg["names"]) + self.stun_hosts + ["localhost"] + ([host] if host else [])))
+
+    def start_server(self, port, handler_factory, block=False, router=None):
         srv = Server((self.cfg["bind"], port), handler_factory)
         srv.ssl_ctx = self.ssl_ctx
+        srv.router = router
         if block:
             srv.serve_forever()
         else:
@@ -341,9 +399,9 @@ class MainHandler(ClinicMixin, BaseHandler):
             body = self.read_body()
             if url.path == "/v1/nodes/register":
                 return self.register(url.path, body)
-            m = re.match(r"^/v1/nodes/([^/]+)/answer$", url.path)
+            m = re.match(r"^/v1/nodes/([^/]+)/(answer|attach|cert)$", url.path)
             if m:
-                return self.answer(m.group(1), url.path, body)
+                return getattr(self, m.group(2))(m.group(1), url.path, body)
             self.send_body(404, {"error": "not found"})
         except pnode.SignatureError as e:
             self.send_body(e.status, {"error": str(e)})
@@ -360,7 +418,7 @@ class MainHandler(ClinicMixin, BaseHandler):
         clinic_id = str(data.get("clinic", "")).strip().lower()
         if not CLINIC_ID.match(clinic_id):
             raise pnode.SignatureError(400, "clinic id must be 3-32 characters a-z, 0-9, '-'")
-        port = self.relay.claim(clinic_id, fp)
+        port = self.relay.claim(clinic_id, fp, self.client_ip())
         clinic = self.relay.get_clinic(clinic_id, port)
         assets = data.get("assets") or {}
         clinic.assets = {k: str(assets.get(k, "")) for k in ("stub.html", "stub.js", "sw.js")}
@@ -370,7 +428,38 @@ class MainHandler(ClinicMixin, BaseHandler):
         stun = [f"stun:{h}:{self.relay.cfg['stun_port']}" for h in ([host] if host else []) + self.relay.stun_hosts]
         url = self.relay.clinic_url(clinic, host)
         log(f"register {clinic_id} by {fp} from {self.client_ip()} -> {url}")
-        self.send_body(200, {"url": url, "port": port, "stun": sorted(set(stun))})
+        self.send_body(200, {"url": url, "port": port, "stun": sorted(set(stun)), "tunnel": self.relay.tunnel})
+
+    def attach(self, clinic_id, path, body):
+        """A node's idle connection for pass-through: kept open here until a browser connects to the clinic."""
+        fp, _ = self.signed(path, body)
+        clinic = self.relay.owned(clinic_id, fp)
+        if not self.relay.tunnel:
+            raise pnode.SignatureError(409, "this relay is in signal mode")
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-PA-Tunnel: 1\r\n\r\n")
+        self.wfile.flush()
+        self.close_connection = True
+        with self.relay.lock:
+            rec = self.relay.state["clinics"].get(clinic_id)
+            if rec and rec.get("last_seen", "")[:13] != now_iso()[:13]:   # keeps the claim alive, at most hourly
+                rec["last_seen"] = now_iso()
+                self.relay.save_state()
+        passthrough.serve_attached(clinic.pool, passthrough.PoolConn(self.connection, self.rfile), clinic_id)
+
+    def cert(self, clinic_id, path, body):
+        """Signs the node's own TLS key (CSR) for its clinic address. The key never leaves the node."""
+        fp, _ = self.signed(path, body)
+        clinic = self.relay.owned(clinic_id, fp)
+        if not self.relay.cfg["tls"]:
+            raise pnode.SignatureError(409, "this relay runs without TLS")
+        csr = str(json.loads(body).get("csr", ""))
+        names = self.relay.node_names(clinic, self.host_only())
+        try:
+            chain = lancert.sign_csr(os.path.join(self.relay.dir, self.relay.cfg["cert_dir"]), csr, names)
+        except ValueError as e:
+            raise pnode.SignatureError(400, str(e))
+        log(f"certificate for {clinic_id} ({', '.join(names)}) issued to {fp}")
+        self.send_body(200, {"chain": chain})
 
     def poll(self, clinic_id, url):
         fp, _ = self.signed(url.path, b"")
@@ -426,7 +515,7 @@ class MainHandler(ClinicMixin, BaseHandler):
         page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clinic LAN relay</title><style>body{{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#1f2937}}
 table{{border-collapse:collapse}}td{{padding:4px 12px 4px 0}}.online{{color:#16a34a}}.offline{{color:#9ca3af}}.fp{{font-family:monospace;font-size:12px;word-break:break-all}}</style>
-</head><body><h2>Clinic LAN relay</h2><p>Connects browsers on this network directly to clinic nodes (WebRTC). No page content passes through here.</p>
+</head><body><h2>Clinic LAN relay</h2><p>Connects browsers to clinic nodes. Connections are passed through encrypted end to end, or set up as direct WebRTC channels; this relay cannot read them.</p>
 {ca}{rows}</body></html>"""
         self.send_body(200, page, "text/html; charset=utf-8")
 
@@ -476,7 +565,7 @@ def main():
     scheme = "https" if cfg["tls"] else "http"
     log(f"relay on {scheme}://{(relay.stun_hosts or ['localhost'])[0]}:{cfg['port']}/")
     try:
-        relay.start_server(cfg["port"], lambda *a: MainHandler(*a, relay=relay), block=True)
+        relay.start_server(cfg["port"], lambda *a: MainHandler(*a, relay=relay), block=True, router=relay.route_main)
     except KeyboardInterrupt:
         pass
 

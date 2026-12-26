@@ -38,8 +38,24 @@
         <input type="number" id="Rating_PositiveEvidenceCooldownMinutes" name="Rating.PositiveEvidenceCooldownMinutes" value="@Model.Rating.PositiveEvidenceCooldownMinutes" step="1" />
     </div>
     <div class="f">
-        <div><label for="Rating_MinimumTrustThreshold">Minimum rating</label> <span class="tip" tabindex="0" data-tip="Nodes rated below this (−100…100) are not accepted. 0: a new node is accepted but has no weight."></span></div>
-        <input type="number" id="Rating_MinimumTrustThreshold" name="Rating.MinimumTrustThreshold" value="@Model.Rating.MinimumTrustThreshold" step="1" />
+        <div><label for="Rating_ProbationThreshold">Probation below</label> <span class="tip" tabindex="0" data-tip="Nodes rated below this (−100…100) have no weight and must invest time to connect to this node; nobody is refused outright (only the blacklist). 0: a new node is accepted at once."></span></div>
+        <input type="number" id="Rating_ProbationThreshold" name="Rating.ProbationThreshold" value="@Model.Rating.ProbationThreshold" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ProbationAttemptsPer10">Attempts per 10 points below</label> <span class="tip" tabindex="0" data-tip="Connection attempts a node on probation must make per 10 points below the line. With 5, a node at −100 must come back 50 times."></span></div>
+        <input type="number" id="Rating_ProbationAttemptsPer10" name="Rating.ProbationAttemptsPer10" value="@Model.Rating.ProbationAttemptsPer10" step="0.5" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ProbationMinIntervalSeconds">Min. time between attempts, s</label> <span class="tip" tabindex="0" data-tip="Attempts closer together than this count once, so getting in takes at least attempts × this long."></span></div>
+        <input type="number" id="Rating_ProbationMinIntervalSeconds" name="Rating.ProbationMinIntervalSeconds" value="@Model.Rating.ProbationMinIntervalSeconds" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ProbationResetMinutes">Start over after, min</label> <span class="tip" tabindex="0" data-tip="A node on probation that stops trying for this long has to start counting again."></span></div>
+        <input type="number" id="Rating_ProbationResetMinutes" name="Rating.ProbationResetMinutes" value="@Model.Rating.ProbationResetMinutes" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_TrustChainMaxHops">Trust chain hops</label> <span class="tip" tabindex="0" data-tip="How far trust in a reporter can be derived along signed bundles (A trusts B, B vouches for C, …), discounted at every hop."></span></div>
+        <input type="number" id="Rating_TrustChainMaxHops" name="Rating.TrustChainMaxHops" value="@Model.Rating.TrustChainMaxHops" step="1" min="1" max="6" />
     </div>
     <div class="f">
         <div><label for="Rating_ReportExchangeMinutes">Report exchange, min</label> <span class="tip" tabindex="0" data-tip="How often own evidence is exchanged with connected peers outside consensus (0 = never)."></span></div>

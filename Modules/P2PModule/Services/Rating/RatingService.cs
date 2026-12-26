@@ -73,14 +73,18 @@ public interface IRatingService
     /// <summary>Rating -100..100 with administrative overrides applied (if asked).</summary>
     double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true);
 
-    /// <summary>Whether links to the node may stay: rating not below MinimumTrustThreshold (-10), whitelist/blacklist applied.</summary>
+    /// <summary>Whether links to the node may stay (and we dial it for work): not blacklisted, rating not below ProbationThreshold (0).</summary>
     bool IsConnectivityValid(string nodeId, bool applyOverrides = true);
 
     /// <summary>
-    /// An incoming connection attempt: refused below MinimumTrustThreshold; on probation (below ProbationThreshold)
-    /// taken only on the ProbationAttempts-th attempt within ProbationWindowMinutes; accepted otherwise.
+    /// An incoming connection attempt. At or above ProbationThreshold: accepted. Below it (probation) nobody is refused
+    /// outright: the node has to come back ProbationAttemptsPer10 times per 10 points below 0 (at -100: 50 times with
+    /// the default), attempts at least ProbationMinIntervalSeconds apart. Only an admin blacklist refuses.
     /// </summary>
     bool AdmitInbound(string nodeId);
+
+    /// <summary>How many spaced attempts a node at this rating needs to be let in (0 = none).</summary>
+    int RequiredAttempts(double rating);
 
     /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0; 0 for unknown nodes and nodes on probation.</summary>
     double GetConsensusWeight(string nodeId);
@@ -114,7 +118,7 @@ public class RatingService : IRatingService
     private readonly ILogger<RatingService> _logger;
     private readonly RatingJournal _journal;
     private readonly ConcurrentDictionary<string, DateTime> _lastPositive = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, List<DateTime>> _inboundAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Probation> _inboundAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, TrustBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
     private readonly INodeIdentityService? _identity;
     private readonly object _chainLock = new();
@@ -324,39 +328,62 @@ public class RatingService : IRatingService
 
     public bool IsConnectivityValid(string nodeId, bool applyOverrides = true)
     {
+        if (applyOverrides && IsBlacklisted(nodeId)) return false;
         double effective = GetEffectiveTrustScore(nodeId, applyOverrides);
-        return effective >= _settings.CurrentValue.MinimumTrustThreshold;
+        return effective >= _settings.CurrentValue.ProbationThreshold;
+    }
+
+    public int RequiredAttempts(double rating)
+    {
+        var cfg = _settings.CurrentValue;
+        if (rating >= cfg.ProbationThreshold) return 0;
+        double below = cfg.ProbationThreshold - rating;            // points below the line
+        return Math.Max(1, (int)Math.Ceiling(below / 10.0 * Math.Max(0.1, cfg.ProbationAttemptsPer10)));
     }
 
     public bool AdmitInbound(string nodeId)
     {
         if (string.IsNullOrEmpty(nodeId)) return false;
-        var cfg = _settings.CurrentValue;
-        double rating = GetEffectiveTrustScore(nodeId, applyOverrides: true);
-        if (rating < cfg.MinimumTrustThreshold)
+        if (IsBlacklisted(nodeId))
         {
-            _logger.LogInformation("[Rating] Incoming connection from {NodeId} refused: rating {Rating:F1} below {Min}.", nodeId, rating, cfg.MinimumTrustThreshold);
+            _logger.LogInformation("[Rating] Incoming connection from {NodeId} refused: blacklisted by the administrator.", nodeId);
             return false;
         }
-        if (rating >= cfg.ProbationThreshold) return true;
+        var cfg = _settings.CurrentValue;
+        double rating = GetEffectiveTrustScore(nodeId, applyOverrides: true);
+        int need = RequiredAttempts(rating);
+        if (need == 0) return true;
 
-        // Probation: a node that keeps coming back to us gets in, one that tries once does not
+        // Probation: not a no, a time investment. Attempts count only when spaced out; a pause too long starts over.
         var now = DateTime.UtcNow;
-        var window = TimeSpan.FromMinutes(Math.Max(0.1, cfg.ProbationWindowMinutes));
-        var attempts = _inboundAttempts.GetOrAdd(nodeId, _ => new List<DateTime>());
+        var minGap = TimeSpan.FromSeconds(Math.Max(0, cfg.ProbationMinIntervalSeconds));
+        var reset = TimeSpan.FromMinutes(Math.Max(1, cfg.ProbationResetMinutes));
+        var p = _inboundAttempts.GetOrAdd(nodeId, _ => new Probation());
         int count;
-        lock (attempts)
+        bool counted;
+        lock (p)
         {
-            attempts.RemoveAll(t => now - t > window);
-            attempts.Add(now);
-            count = attempts.Count;
-            if (count >= Math.Max(1, cfg.ProbationAttempts)) attempts.Clear();
+            if (p.Count > 0 && now - p.LastCounted > reset) p.Count = 0;
+            counted = p.Count == 0 || now - p.LastCounted >= minGap;
+            if (counted) { p.Count++; p.LastCounted = now; }
+            count = p.Count;
+            if (count >= need) p.Count = 0;   // let in; coming back later (still below 0) costs the same again
         }
-        bool admitted = count >= Math.Max(1, cfg.ProbationAttempts);
-        _logger.LogInformation("[Rating] Incoming connection from {NodeId} on probation (rating {Rating:F1}): attempt {Count} of {Need}{Result}.",
-            nodeId, rating, count, cfg.ProbationAttempts, admitted ? ", let in" : ", not yet");
+        bool admitted = count >= need;
+        if (counted)
+            _logger.LogInformation("[Rating] Incoming connection from {NodeId} on probation (rating {Rating:F1}): attempt {Count} of {Need}{Result}.",
+                nodeId, rating, count, need, admitted ? ", let in" : ", not yet");
         return admitted;
     }
+
+    private sealed class Probation
+    {
+        public int Count;
+        public DateTime LastCounted;
+    }
+
+    private bool IsBlacklisted(string nodeId) =>
+        _overrideService.GetRules().Any(r => r.ForceBlacklist && string.Equals(r.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
 
     public double GetConsensusWeight(string nodeId)
     {

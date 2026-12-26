@@ -111,16 +111,18 @@ public class RatingSettings
     public double ReportMaxAgeDays { get; set; } = 30;
     /// <summary>A passed handshake counts as evidence at most once per peer within this many minutes.</summary>
     public double PositiveEvidenceCooldownMinutes { get; set; } = 60;
-    /// <summary>Below this rating (-100..100) a node is refused outright, and existing links to it are closed.</summary>
-    public double MinimumTrustThreshold { get; set; } = -10;
     /// <summary>
-    /// Between MinimumTrustThreshold and this, a node is on probation: no weight in consensus, and its incoming
-    /// connection is taken only after ProbationAttempts attempts within ProbationWindowMinutes (a persistent node gets in).
+    /// Below this rating (-100..100) a node is on probation: no weight in consensus, links to it are closed, and to
+    /// connect to us again it has to invest time - nobody is refused outright (only an admin blacklist does that).
     /// At or above it (0: a new node) it is accepted at once.
     /// </summary>
     public double ProbationThreshold { get; set; } = 0;
-    public int ProbationAttempts { get; set; } = 3;
-    public double ProbationWindowMinutes { get; set; } = 30;
+    /// <summary>Connection attempts required per 10 points below 0: at -100 with 5, a node has to come back 50 times.</summary>
+    public double ProbationAttemptsPer10 { get; set; } = 5;
+    /// <summary>Attempts closer together than this count once: the attempts above take at least attempts x this long.</summary>
+    public double ProbationMinIntervalSeconds { get; set; } = 60;
+    /// <summary>Counted attempts are forgotten when the node has not tried for this long (it has to start over).</summary>
+    public double ProbationResetMinutes { get; set; } = 120;
     /// <summary>
     /// Trust in a reporter we have no evidence of our own on is derived along chains of signed reports
     /// (A trusts B, B's report on C, ...), discounted at every hop; at most this many hops.

@@ -246,8 +246,12 @@ public class SettingsController : Controller
 
         if (model.UncertaintyWeight <= 0)
             ModelState.AddModelError($"Rating.{nameof(model.UncertaintyWeight)}", "The uncertainty weight W must be above 0.");
-        if (model.MinimumTrustThreshold < -100 || model.MinimumTrustThreshold > 100)
-            ModelState.AddModelError($"Rating.{nameof(model.MinimumTrustThreshold)}", "The minimum rating must be between -100 and 100.");
+        if (model.ProbationThreshold < -100 || model.ProbationThreshold > 100)
+            ModelState.AddModelError($"Rating.{nameof(model.ProbationThreshold)}", "The probation line must be between -100 and 100.");
+        if (model.ProbationAttemptsPer10 <= 0)
+            ModelState.AddModelError($"Rating.{nameof(model.ProbationAttemptsPer10)}", "Attempts per 10 points must be above 0.");
+        if (model.TrustChainMaxHops < 1 || model.TrustChainMaxHops > 6)
+            ModelState.AddModelError($"Rating.{nameof(model.TrustChainMaxHops)}", "Trust chain hops must be between 1 and 6.");
         if (model.PositiveDecayPerDay < 0 || model.NegativeDecayPerDay < 0 || model.TrapdoorDecayPerDay < 0)
             ModelState.AddModelError(string.Empty, "Decay rates cannot be negative.");
     }
@@ -365,7 +369,11 @@ public class SettingsController : Controller
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrapdoorDecayPerDay)}", model.TrapdoorDecayPerDay);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ReportMaxAgeDays)}", model.ReportMaxAgeDays);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveEvidenceCooldownMinutes)}", model.PositiveEvidenceCooldownMinutes);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.MinimumTrustThreshold)}", model.MinimumTrustThreshold);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ProbationThreshold)}", model.ProbationThreshold);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ProbationAttemptsPer10)}", model.ProbationAttemptsPer10);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ProbationMinIntervalSeconds)}", model.ProbationMinIntervalSeconds);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ProbationResetMinutes)}", model.ProbationResetMinutes);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrustChainMaxHops)}", model.TrustChainMaxHops);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ReportExchangeMinutes)}", model.ReportExchangeMinutes);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ConsensusOutOfTImeStartThreshold)}", model.ConsensusOutOfTImeStartThreshold);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ConsensusOutOfTImePrice)}", model.ConsensusOutOfTImePrice);

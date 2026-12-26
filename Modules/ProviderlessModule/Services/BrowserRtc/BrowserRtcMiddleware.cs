@@ -179,6 +179,12 @@ public sealed class BrowserRtcMiddleware
                 await HandleOfferAsync(ctx);
                 return;
 
+            case "/ping":
+                // The stub checks the node is reachable before it starts a new connection attempt
+                res.Headers.CacheControl = "no-store";
+                res.StatusCode = StatusCodes.Status204NoContent;
+                return;
+
             case "/quota":
                 // What is left of this browser's free plain HTTP (shown by the stub's switch)
                 res.Headers.CacheControl = "no-store";

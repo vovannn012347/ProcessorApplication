@@ -389,6 +389,17 @@
         waiting.forEach(startRequest);
     }
 
+    var waitingVisible = false;
+    function retryNow() {
+        if (connected || plainMode) return;
+        waitingVisible = false;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        reconnectDelay = 1000;
+        scheduleReconnect();
+    }
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && (waitingVisible || reconnectTimer)) retryNow(); });
+    window.addEventListener('online', retryNow);
+
     function lost() {
         if (!connected && reconnectTimer) return;
         closeConnection();
@@ -396,13 +407,29 @@
         scheduleReconnect();
     }
 
+    // Is the node there at all? Cheap, and no new peer connection while it is away
+    async function nodeReachable() {
+        try {
+            var r = await fetch('/__pa/ping', { cache: 'no-store' });
+            return r.status === 204;
+        } catch (e) { return false; }
+    }
+
     function scheduleReconnect() {
         if (reconnectTimer) return;
         reconnectTimer = setTimeout(async function () {
             reconnectTimer = null;
+            // A hidden tab waits until it is looked at again (see the visibility handler)
+            if (document.hidden) { waitingVisible = true; return; }
+            if (!await nodeReachable()) {
+                status('reconnecting', 'clinic node unreachable…');
+                reconnectDelay = Math.min(reconnectDelay * 2, 60000);
+                scheduleReconnect();
+                return;
+            }
             try { await connect(); }
             catch (e) {
-                reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+                reconnectDelay = Math.min(reconnectDelay * 2, 30000);
                 scheduleReconnect();
             }
         }, reconnectDelay);

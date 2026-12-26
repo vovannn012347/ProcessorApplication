@@ -59,6 +59,13 @@ public sealed class BrowserRtcService : BackgroundService
         var cfg = _settings.CurrentValue;
         if (!cfg.Enabled) return new AnswerResult(404, null, "Browser WebRTC access is turned off on this node.");
         if (_sessions.Count >= Math.Max(1, cfg.MaxSessions))
+        {
+            // Make room from attempts whose channel never opened (a browser retrying while the node was away)
+            var stale = _sessions.Values.Where(s => !s.IsChannelOpen && DateTime.UtcNow - s.CreatedUtc > TimeSpan.FromSeconds(cfg.ConnectTimeoutSeconds + 3))
+                .OrderBy(s => s.CreatedUtc).FirstOrDefault();
+            if (stale != null) Drop(stale.Id, "replaced by a new attempt");
+        }
+        if (_sessions.Count >= Math.Max(1, cfg.MaxSessions))
             return new AnswerResult(503, null, $"Too many browser connections ({_sessions.Count}).");
 
         extraStun ??= ExtraStun;

@@ -314,6 +314,8 @@ class ClinicMixin:
     """What a clinic's own origin serves: the node's stub and the offer endpoint. Nothing else."""
 
     def clinic_get(self, c, url):
+        if url.path == "/__pa/ping":
+            return self.send_body(204 if c.online else 503, b"", "text/plain")
         if url.path == "/__pa/stub.js":
             return self.send_body(200, c.assets.get("stub.js", ""), "application/javascript; charset=utf-8")
         if url.path == "/__pa/sw.js":

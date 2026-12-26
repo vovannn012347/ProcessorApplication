@@ -1,0 +1,62 @@
+@model List<P2PModule.Controllers.AdminNodeRow>
+@{
+    ViewData["Title"] = "Admin Overrides";
+    var isAjax = Context.Request.Headers["X-Requested-With"] == "XMLHttpRequest";
+    if (isAjax) { Layout = null; }
+}
+
+<div id="p2p-admin-overrides-wrapper" data-script-id="p2p-admin-overrides">
+    @Html.AntiForgeryToken()
+    <div class="card">
+        <h2>Admin overrides <span class="tip" tabindex="0" data-tip="The buttons tag a node. The admin access list is checked before every other rule: Whitelist = always in with full rights; Blacklist = refused and cut off; Suspicious = probation at double price, no vote, no work. Own tags can be used in Access Rules."></span></h2>
+        <div class="body">
+            <div class="actions">
+                <input type="text" id="aoFilter" placeholder="Filter by node ID or tag" autocomplete="off" />
+                <input type="text" id="aoNewNode" class="mono" placeholder="Node ID not listed yet" autocomplete="off" />
+                <button type="button" class="btn ao-btn" data-kind="whitelist" data-free="1"><i class="fa-solid fa-circle-check"></i> Whitelist it</button>
+                <button type="button" class="btn ao-btn" data-kind="blacklist" data-free="1"><i class="fa-solid fa-ban"></i> Blacklist it</button>
+            </div>
+            <table class="t" id="aoTable">
+                <thead>
+                    <tr><th>Node</th><th>Rating</th><th>Now</th><th>Tags</th><th class="nowrap">Override</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @if (Model.Count == 0)
+                    {
+                        <tr><td colspan="6" class="aux">No nodes known yet.</td></tr>
+                    }
+                    @foreach (var n in Model)
+                    {
+                        bool wl = n.Tags.Contains("whitelist"), bl = n.Tags.Contains("blacklist"), sus = n.Tags.Contains("sus");
+                        <tr class="ao-row" data-node-id="@n.NodeId" data-search="@(n.NodeId.ToLowerInvariant()) @string.Join(" ", n.Tags)">
+                            <td class="mono" title="@n.NodeId">@n.NodeId @if (n.Connected) { <span class="badge ok" title="Connected now">live</span> }</td>
+                            <td class="nowrap"><b>@n.Rating.ToString("F1")</b> <span class="aux" title="Certainty">(@n.Certainty.ToString("F2"))</span></td>
+                            <td><span class="badge @n.DecisionClass" title="@n.DecisionReason">@n.Decision</span></td>
+                            <td>
+                                @foreach (var t in n.Tags)
+                                {
+                                    <span class="badge">@t <a href="#" class="ao-untag" data-tag="@t" title="Remove tag">×</a></span>
+                                }
+                                <input type="text" class="ao-tag-input" placeholder="+ tag" size="7" />
+                            </td>
+                            <td class="nowrap">
+                                <button type="button" class="btn ao-btn @(wl ? "on" : "")" data-kind="whitelist" style="font-size:1.05em;padding:.45em .9em"><i class="fa-solid fa-circle-check"></i> Whitelist</button>
+                                <button type="button" class="btn ao-btn @(bl ? "on" : "")" data-kind="blacklist" style="font-size:1.05em;padding:.45em .9em"><i class="fa-solid fa-ban"></i> Blacklist</button>
+                                <button type="button" class="btn ao-btn @(sus ? "on" : "")" data-kind="sus" style="font-size:1.05em;padding:.45em .9em"><i class="fa-solid fa-user-secret"></i> Suspicious</button>
+                                <button type="button" class="btn ao-btn" data-kind="clear" style="font-size:1.05em;padding:.45em .9em" @(n.Tags.Count == 0 ? "disabled" : "")><i class="fa-solid fa-eraser"></i> Clear</button>
+                            </td>
+                            <td class="nowrap">
+                                <button type="button" class="icon-btn ao-act" data-act="Sever" title="Cut the live connection"><i class="fa-solid fa-scissors"></i></button>
+                                <button type="button" class="icon-btn bad ao-act" data-act="Wipe" title="Forget the node (memory and history)"><i class="fa-solid fa-trash-can"></i></button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="~/p2p/js/pages/adminoverrides/index.js" asp-append-version="true"></script>
+}

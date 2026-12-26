@@ -1,0 +1,60 @@
+@{
+    ViewData["Title"] = "Access Rules";
+    var isAjax = Context.Request.Headers["X-Requested-With"] == "XMLHttpRequest";
+    if (isAjax) { Layout = null; }
+}
+
+<div id="p2p-access-rules-wrapper" data-script-id="p2p-access-rules">
+    @Html.AntiForgeryToken()
+
+    <div class="actions">
+        <button type="button" data-tab="lists" class="ar-tab btn on"><i class="fa-solid fa-layer-group"></i> Lists</button>
+        <button type="button" data-tab="rules" class="ar-tab btn"><i class="fa-solid fa-list-ol"></i> Rules</button>
+        <span style="flex:1"></span>
+        <span id="arDirty" class="badge warn is-hidden">unsaved changes</span>
+        <button type="button" id="arReload" class="btn"><i class="fa-solid fa-rotate"></i> Reload</button>
+        <button type="button" id="arSave" class="btn"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+    </div>
+
+    <div id="ar-tab-lists" class="ar-tab-content card">
+        <h2>Lists <span class="tip" tabindex="0" data-tip="Checked top to bottom; inside a list, rules by number; the first rule that matches decides. The admin list (Admin Overrides page) is always first. If nothing matches: rating 0 or above is let in with all rights, below 0 is on probation."></span></h2>
+        <div class="body">
+            <table class="t">
+                <thead><tr><th>#</th><th>Name</th><th>On</th><th>Rules</th><th></th></tr></thead>
+                <tbody id="arLists"></tbody>
+            </table>
+            <div class="actions"><button type="button" id="arAddList" class="btn"><i class="fa-solid fa-plus"></i> New list</button></div>
+        </div>
+    </div>
+
+    <div id="ar-tab-rules" class="ar-tab-content card is-hidden">
+        <h2>Rules <span class="tip" tabindex="0" data-tip="All conditions of a rule must match. A rule whose condition or action is not installed (a removed plugin) is skipped, never matched. Probation: the node has to come back a number of times (per 10 rating points below 0, at least 'floor'), spaced out, before it is let in."></span></h2>
+        <div class="body">
+            <div class="actions">
+                <label for="arListPick">List</label>
+                <select id="arListPick"></select>
+                <button type="button" id="arAddRule" class="btn"><i class="fa-solid fa-plus"></i> New rule</button>
+                <button type="button" id="arRenumber" class="btn" title="Number the rules 10, 20, 30… in their current order"><i class="fa-solid fa-arrow-down-1-9"></i> Renumber</button>
+            </div>
+            <table class="t">
+                <thead><tr><th>No.</th><th>On</th><th>When (all of)</th><th>Then</th><th>Rights</th><th>Comment</th><th>Hits</th><th></th></tr></thead>
+                <tbody id="arRules"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Test a node <span class="tip" tabindex="0" data-tip="Which rule decides for this node, for each purpose, and why the rules before it did not (uses the saved lists)."></span></h2>
+        <div class="body">
+            <div class="actions">
+                <input type="text" id="arTestNode" class="mono" placeholder="Node ID" autocomplete="off" />
+                <button type="button" id="arTest" class="btn"><i class="fa-solid fa-flask"></i> Test</button>
+            </div>
+            <div id="arTestOut"></div>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="~/p2p/js/pages/accessrules/index.js" asp-append-version="true"></script>
+}

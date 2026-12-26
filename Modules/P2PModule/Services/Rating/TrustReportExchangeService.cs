@@ -114,6 +114,7 @@ public class TrustReportExchangeService : BackgroundService
         {
             if (b.Origin.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)) continue;
             if (theirs.TryGetValue(b.Origin, out var ticks) && ticks >= b.CreatedUtc.Ticks) continue;
+            if (!ReferenceEquals(b, own) && !_rating.MayRelay(b.Origin)) continue;   // access rules: no relay right
             answer.Bundles.Add(b);
             if (answer.Bundles.Count >= MaxBundles) break;
         }

@@ -20,6 +20,7 @@ using P2PModule.Services.Discovery.Gossip;
 using P2PModule.Services.Gossip;
 using P2PModule.Services.Maintenance;
 using P2PModule.Services.Persistence;
+using P2PModule.Services.Access;
 using P2PModule.Services.Rating;
 
 using Common.Interfaces.Consensus;
@@ -77,9 +78,15 @@ public class P2PModuleEntryPoint : IModule
                 Roles = "NetworkAdmin"
             },
             new MenuItemViewModel {
-                Name = "Mesh Control",
-                IconClass = "fa-solid fa-sliders",
-                Url = "/P2P/MeshRatingControl/Index",
+                Name = "Admin Overrides",
+                IconClass = "fa-solid fa-user-shield",
+                Url = "/P2P/AdminOverrides/Index",
+                Roles = "NetworkAdmin"
+            },
+            new MenuItemViewModel {
+                Name = "Access Rules",
+                IconClass = "fa-solid fa-list-check",
+                Url = "/P2P/AccessRules/Index",
                 Roles = "NetworkAdmin"
             },
             //new MenuItemViewModel {
@@ -121,7 +128,21 @@ public class P2PModuleEntryPoint : IModule
         // 2. Core Security & Identity Services
         services.AddSingleton<IDynamicEndpointStore, DynamicEndpointStore>();
         services.AddSingleton<INodeIdentityService, NodeIdentityService>();
-        services.AddSingleton<IPeerRatingOverrideService, PeerRatingOverrideService>();
+        // Access rules (ACL): admin list first, then fine-grained lists; conditions are pluggable (IAclCondition)
+        services.AddSingleton<IAclStore, AclStore>();
+        services.AddSingleton<IAclCondition, AnyCondition>();
+        services.AddSingleton<IAclCondition, NodeIdCondition>();
+        services.AddSingleton<IAclCondition, TagCondition>();
+        services.AddSingleton<IAclCondition, RatingCondition>();
+        services.AddSingleton<IAclCondition, CertaintyCondition>();
+        services.AddSingleton<IAclCondition, DirectionCondition>();
+        services.AddSingleton<IAclCondition, PurposeCondition>();
+        services.AddSingleton<IAclCondition, RoleCondition>();
+        services.AddSingleton<Lazy<IRatingService>>(sp => new Lazy<IRatingService>(() => sp.GetRequiredService<IRatingService>()));
+        services.AddSingleton<AccessPolicy>();
+        services.AddSingleton<IAclEvaluator>(sp => sp.GetRequiredService<AccessPolicy>());
+        services.AddSingleton<Common.Interfaces.Access.IAccessPolicy>(sp => sp.GetRequiredService<AccessPolicy>());
+        services.AddSingleton<Lazy<Common.Interfaces.Access.IAccessPolicy>>(sp => new Lazy<Common.Interfaces.Access.IAccessPolicy>(() => sp.GetRequiredService<AccessPolicy>()));
         services.AddSingleton<IRatingService, RatingService>();
         services.AddHostedService<TrustReportExchangeService>();   // own evidence with neighbours, outside consensus
         services.AddSingleton<IChallengeService, DoubleBlindChallengeService>();
@@ -207,13 +228,13 @@ public class P2PModuleEntryPoint : IModule
 
         // Cleaned up the underscore prefixes to point to standard, structured names
         var identity = scope.ServiceProvider.GetRequiredService<INodeIdentityService>();
-        var overrides = scope.ServiceProvider.GetRequiredService<IPeerRatingOverrideService>();
+        var access = scope.ServiceProvider.GetRequiredService<IAclStore>();
 
         // Initialize keys and ID from local storage, or derive a new key pair asynchronously
         identity.LoadOrCreateIdentity();
 
-        // Restore manual administrative override tables completely offline
-        overrides.LoadRulesAsync().Wait();
+        // Access lists and admin tags (old overrides are turned into tags on first start)
+        access.GetDocument();
     }
 
     public IEnumerable<IConfigurationSource> GetConfigurationSources(IConfiguration initialConfig)

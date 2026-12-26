@@ -3,6 +3,8 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using Common.Interfaces.Access;
+
 using P2PModule.Configuration;
 using P2PModule.Models;
 using P2PModule.Interfaces;
@@ -73,18 +75,20 @@ public interface IRatingService
     /// <summary>Rating -100..100 with administrative overrides applied (if asked).</summary>
     double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true);
 
-    /// <summary>Whether links to the node may stay (and we dial it for work): not blacklisted, rating not below ProbationThreshold (0).</summary>
+    /// <summary>Whether links to the node may stay (and we dial it for work): the access rules do not deny it.</summary>
     bool IsConnectivityValid(string nodeId, bool applyOverrides = true);
 
     /// <summary>
-    /// An incoming connection attempt. At or above ProbationThreshold: accepted. Below it (probation) nobody is refused
-    /// outright: the node has to come back ProbationAttemptsPer10 times per 10 points below 0 (at -100: 50 times with
-    /// the default), attempts at least ProbationMinIntervalSeconds apart. Only an admin blacklist refuses.
+    /// An incoming connection attempt, as the access rules decide: permit, deny, or probation - then the node has to
+    /// come back AttemptsPer10 times per 10 points below 0 (at -100: 50 times with the default), spaced out.
     /// </summary>
     bool AdmitInbound(string nodeId);
 
-    /// <summary>How many spaced attempts a node at this rating needs to be let in (0 = none).</summary>
+    /// <summary>How many spaced attempts a node at this rating needs to be let in on default terms.</summary>
     int RequiredAttempts(double rating);
+
+    /// <summary>Whether we pass this node's bundles and gossip on (access rules: relay right).</summary>
+    bool MayRelay(string nodeId);
 
     /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0; 0 for unknown nodes and nodes on probation.</summary>
     double GetConsensusWeight(string nodeId);
@@ -112,7 +116,7 @@ public interface IRatingService
 public class RatingService : IRatingService
 {
     private readonly IPeerTracker _peerTracker;
-    private readonly IPeerRatingOverrideService _overrideService;
+    private readonly Lazy<IAccessPolicy>? _policy;
     private readonly IOptionsMonitor<RatingSettings> _settings;
     private readonly IOptionsMonitor<P2PSettings> _p2p;
     private readonly ILogger<RatingService> _logger;
@@ -130,14 +134,14 @@ public class RatingService : IRatingService
         ILogger<RatingService> logger,
         IOptionsMonitor<RatingSettings> settings,
         IPeerTracker peerTracker,
-        IPeerRatingOverrideService overrideService,
         IOptionsMonitor<P2PSettings> p2p,
-        INodeIdentityService? identity = null)
+        INodeIdentityService? identity = null,
+        Lazy<IAccessPolicy>? policy = null)
     {
         _logger = logger;
         _settings = settings;
         _peerTracker = peerTracker;
-        _overrideService = overrideService;
+        _policy = policy;
         _p2p = p2p;
         _identity = identity;
         _journal = new RatingJournal(() => _p2p.CurrentValue.DataStoragePath, () => _settings.CurrentValue.KeepFullJournal, logger);
@@ -317,8 +321,8 @@ public class RatingService : IRatingService
 
     public double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true)
     {
-        double rating = GetOpinion(nodeId).Rating;
-        double effective = applyOverrides ? _overrideService.OverridenScore(nodeId, rating) : rating;
+        // Admins no longer change ratings: they say what to do with a node (access rules, tags)
+        double effective = GetOpinion(nodeId).Rating;
 
         // Keep the runtime peer cache in step, so pages and sorting see the current value
         var runtimePeer = _peerTracker.GetPeer(nodeId, historic: false);
@@ -326,38 +330,54 @@ public class RatingService : IRatingService
         return effective;
     }
 
-    public bool IsConnectivityValid(string nodeId, bool applyOverrides = true)
+    /// <summary>The access rules' answer (or the built-in policy when there are none, e.g. in tests).</summary>
+    private AccessDecision Decide(string nodeId, AccessPurpose purpose, AccessDirection direction = AccessDirection.Any)
     {
-        if (applyOverrides && IsBlacklisted(nodeId)) return false;
-        double effective = GetEffectiveTrustScore(nodeId, applyOverrides);
-        return effective >= _settings.CurrentValue.ProbationThreshold;
+        if (_policy != null) return _policy.Value.Decide(nodeId, purpose, direction);
+        var cfg = _settings.CurrentValue;
+        return GetOpinion(nodeId).Rating >= cfg.ProbationThreshold
+            ? new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "built-in")
+            : new AccessDecision(AccessAction.Probation, AccessRights.Relay,
+                new ProbationTerms(cfg.ProbationAttemptsPer10, cfg.ProbationMinIntervalSeconds, cfg.ProbationResetMinutes), null, "built-in");
     }
+
+    public bool IsConnectivityValid(string nodeId, bool applyOverrides = true) =>
+        Decide(nodeId, AccessPurpose.KeepLink).Allows(AccessPurpose.KeepLink);
+
+    public bool MayRelay(string nodeId) => Decide(nodeId, AccessPurpose.Relay).Allows(AccessPurpose.Relay);
 
     public int RequiredAttempts(double rating)
     {
         var cfg = _settings.CurrentValue;
-        if (rating >= cfg.ProbationThreshold) return 0;
-        double below = cfg.ProbationThreshold - rating;            // points below the line
-        return Math.Max(1, (int)Math.Ceiling(below / 10.0 * Math.Max(0.1, cfg.ProbationAttemptsPer10)));
+        return RequiredAttempts(rating, new ProbationTerms(cfg.ProbationAttemptsPer10, cfg.ProbationMinIntervalSeconds, cfg.ProbationResetMinutes));
+    }
+
+    private int RequiredAttempts(double rating, ProbationTerms terms)
+    {
+        double below = Math.Max(0, _settings.CurrentValue.ProbationThreshold - rating);   // points below the line
+        int byRating = below <= 0 ? 0 : (int)Math.Ceiling(below / 10.0 * Math.Max(0.1, terms.AttemptsPer10));
+        return Math.Max(1, Math.Max(byRating, terms.MinAttempts));
     }
 
     public bool AdmitInbound(string nodeId)
     {
         if (string.IsNullOrEmpty(nodeId)) return false;
-        if (IsBlacklisted(nodeId))
+        var decision = Decide(nodeId, AccessPurpose.Connect, AccessDirection.Inbound);
+        if (decision.Action == AccessAction.Deny)
         {
-            _logger.LogInformation("[Rating] Incoming connection from {NodeId} refused: blacklisted by the administrator.", nodeId);
+            _logger.LogInformation("[Rating] Incoming connection from {NodeId} refused by access rule {Rule}.", nodeId, decision.Reason);
             return false;
         }
-        var cfg = _settings.CurrentValue;
-        double rating = GetEffectiveTrustScore(nodeId, applyOverrides: true);
-        int need = RequiredAttempts(rating);
-        if (need == 0) return true;
+        if (decision.Action == AccessAction.Permit) return true;
 
         // Probation: not a no, a time investment. Attempts count only when spaced out; a pause too long starts over.
+        var cfg = _settings.CurrentValue;
+        var terms = decision.Probation ?? new ProbationTerms(cfg.ProbationAttemptsPer10, cfg.ProbationMinIntervalSeconds, cfg.ProbationResetMinutes);
+        double rating = GetOpinion(nodeId).Rating;
+        int need = RequiredAttempts(rating, terms);
         var now = DateTime.UtcNow;
-        var minGap = TimeSpan.FromSeconds(Math.Max(0, cfg.ProbationMinIntervalSeconds));
-        var reset = TimeSpan.FromMinutes(Math.Max(1, cfg.ProbationResetMinutes));
+        var minGap = TimeSpan.FromSeconds(Math.Max(0, terms.MinIntervalSeconds));
+        var reset = TimeSpan.FromMinutes(Math.Max(1, terms.ResetMinutes));
         var p = _inboundAttempts.GetOrAdd(nodeId, _ => new Probation());
         int count;
         bool counted;
@@ -367,12 +387,12 @@ public class RatingService : IRatingService
             counted = p.Count == 0 || now - p.LastCounted >= minGap;
             if (counted) { p.Count++; p.LastCounted = now; }
             count = p.Count;
-            if (count >= need) p.Count = 0;   // let in; coming back later (still below 0) costs the same again
+            if (count >= need) p.Count = 0;   // let in; coming back later (still on probation) costs the same again
         }
         bool admitted = count >= need;
         if (counted)
-            _logger.LogInformation("[Rating] Incoming connection from {NodeId} on probation (rating {Rating:F1}): attempt {Count} of {Need}{Result}.",
-                nodeId, rating, count, need, admitted ? ", let in" : ", not yet");
+            _logger.LogInformation("[Rating] Incoming connection from {NodeId} on probation (rating {Rating:F1}, {Rule}): attempt {Count} of {Need}{Result}.",
+                nodeId, rating, decision.Reason, count, need, admitted ? ", let in" : ", not yet");
         return admitted;
     }
 
@@ -382,16 +402,11 @@ public class RatingService : IRatingService
         public DateTime LastCounted;
     }
 
-    private bool IsBlacklisted(string nodeId) =>
-        _overrideService.GetRules().Any(r => r.ForceBlacklist && string.Equals(r.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
-
     public double GetConsensusWeight(string nodeId)
     {
         if (IsSelf(nodeId)) return 1.0;
-        var opinion = GetOpinion(nodeId);
-        double rating = _overrideService.OverridenScore(nodeId, opinion.Rating);
-        if (rating < _settings.CurrentValue.ProbationThreshold) return 0.0;
-        return Math.Max(0.0, opinion.Belief);
+        if (!Decide(nodeId, AccessPurpose.Vote).Allows(AccessPurpose.Vote)) return 0.0;
+        return Math.Max(0.0, GetOpinion(nodeId).Belief);
     }
 
     // ---------------------------------------------------------------- signed bundles, trust chains

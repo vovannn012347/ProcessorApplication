@@ -1,222 +1,411 @@
 ﻿using System.Collections.Concurrent;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using P2PModule.Configuration;
-using P2PModule.Interfaces;
-using P2PModule.Services.Gossip;
+using P2PModule.Models;
 using P2PModule.Services.Persistence;
 
 namespace P2PModule.Services.Rating;
 
+/// <summary>What happened with a node, as evidence about it.</summary>
+public enum TrustEvent
+{
+    /// <summary>Handshake / double-blind challenge passed: r += 1 (at most once per peer per cooldown).</summary>
+    Handshake,
+    /// <summary>Double-blind challenge failed: s += 1.</summary>
+    ChallengeFailed,
+    /// <summary>Protocol misbehaviour attributable to the sender (replay, unproven key change, malformed or withheld data): s += 1.</summary>
+    Misbehaviour,
+    /// <summary>Trust scores far from the median of the other reporters: s += 1.</summary>
+    Slander,
+    /// <summary>Cryptographic proof checked by this node itself (forgery, equivocation, relayed signed request): s_trap += K.</summary>
+    Trapdoor,
+}
 
+/// <summary>Subjective-logic opinion about a node: b + d + u = 1.</summary>
+public readonly record struct TrustOpinion(double Belief, double Disbelief, double Uncertainty, double For, double Against)
+{
+    /// <summary>Rating -100..100 = 100 (b - d).</summary>
+    public double Rating => 100.0 * (Belief - Disbelief);
+    /// <summary>Certainty 0..1 = 1 - u.</summary>
+    public double Certainty => 1.0 - Uncertainty;
+}
+
+/// <summary>Own evidence about one node, as passed to other nodes.</summary>
+public class TrustReportItem
+{
+    public string NodeId { get; set; } = string.Empty;
+    public double For { get; set; }
+    public double Against { get; set; }
+    public double Trap { get; set; }
+}
 
 public interface IRatingService
 {
-    Task ApplyLocalReputationUpdateAsync(string nodeIdTo, double baseAmount, bool isTrapdoor = true);
-    Task ApplyBurnBothEndsAccusationAsync(string accuserNodeId, string accusedNodeId, double accusedPenalty = -40.0, bool isTrapdoorFault = true);
+    /// <summary>Records one event as evidence about a node (and in the journal).</summary>
+    void Record(string nodeId, TrustEvent ev, string reason, double weight = 1.0);
+
+    /// <summary>
+    /// A reporter's own evidence about a subject. Stored per reporter (a newer report replaces the older one) and
+    /// discounted by our trust in the reporter when the opinion is formed. An increase of the reporter's trapdoor
+    /// evidence is an accusation we cannot check ourselves: Burn Both Ends.
+    /// </summary>
+    void RecordReport(string reporterId, string subjectId, double evidenceFor, double evidenceAgainst, double trap, string via);
+
+    /// <summary>
+    /// An accusation we cannot verify: subject s += w * b_accuser per accusation, accuser s += w_stake * (0.5 + 0.5 u_accuser).
+    /// (With a proof we check ourselves, use Record(..., TrustEvent.Trapdoor, ...) instead: the accuser loses nothing.)
+    /// </summary>
+    void ApplyBurnBothEndsAccusation(string accuserNodeId, string accusedNodeId, int accusations, string reason);
+
+    /// <summary>Our opinion: own evidence plus (optionally) other nodes' discounted reports.</summary>
+    TrustOpinion GetOpinion(string nodeId, bool includeReports = true);
+
+    /// <summary>Own evidence only (what we may tell other nodes), decayed to now.</summary>
+    TrustReportItem GetOwnEvidence(string nodeId);
+
+    /// <summary>Own evidence about every node we have any on (for exchanging with peers).</summary>
+    List<TrustReportItem> GetOwnReports();
+
+    /// <summary>Rating -100..100 with administrative overrides applied (if asked).</summary>
     double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true);
+
+    /// <summary>Whether the node is accepted: rating not below MinimumTrustThreshold (0), whitelist/blacklist applied.</summary>
     bool IsConnectivityValid(string nodeId, bool applyOverrides = true);
+
+    /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0 (0 for unknown / distrusted nodes).</summary>
+    double GetConsensusWeight(string nodeId);
 
     int GetNodeHistoricalSeniority(string nodeId);
     void PruneHistory(string nodeId);
 }
 
 /// <summary>
-/// Minimalist reputation engine executing sub-linear logarithmic growth, 
-/// instantaneous trapdoor penalties, seniority shielding, and chronological regressions.
+/// Evidence-based reputation (subjective logic, binomial opinions).
+/// For each node X this node keeps its own evidence r (for), s (against), s_trap (cryptographic proofs, K each),
+/// all decaying exponentially, plus the reports of other nodes (their own r, s about X; one step only).
+///   b = R/(R+S+W), d = S/(R+S+W), u = W/(R+S+W);  rating = 100 (b - d);  weight in consensus = b.
+/// A report from B is discounted by our own opinion of B (from our own evidence only, never from what others say
+/// about B): b' = b_B b, d' = b_B d, u' = d_B + u_B + b_B u, back to evidence r' = W b'/u', s' = W d'/u'.
+/// A node nobody trusts therefore has no say, whatever it reports (Sybils of one trust network weigh nothing in another).
+/// Timeouts and dropped connections are not evidence.
 /// </summary>
-public class RatingService : IRatingService, IDisposable
+public class RatingService : IRatingService
 {
     private readonly IPeerTracker _peerTracker;
     private readonly IPeerRatingOverrideService _overrideService;
-    private readonly IOptionsMonitor<RatingSettings> _ratingSettings;
+    private readonly IOptionsMonitor<RatingSettings> _settings;
+    private readonly IOptionsMonitor<P2PSettings> _p2p;
     private readonly ILogger<RatingService> _logger;
-    private readonly IOptionsMonitor<P2PModule.Configuration.P2PSettings> _p2p;
-    private readonly ConcurrentDictionary<string, double> _localObservationMatrix = new();
+    private readonly RatingJournal _journal;
+    private readonly ConcurrentDictionary<string, DateTime> _lastPositive = new(StringComparer.OrdinalIgnoreCase);
 
     public RatingService(
         ILogger<RatingService> logger,
         IOptionsMonitor<RatingSettings> settings,
         IPeerTracker peerTracker,
         IPeerRatingOverrideService overrideService,
-        IOptionsMonitor<P2PModule.Configuration.P2PSettings> p2p)
+        IOptionsMonitor<P2PSettings> p2p)
     {
-        _p2p = p2p;
         _logger = logger;
-        _ratingSettings = settings;
+        _settings = settings;
         _peerTracker = peerTracker;
         _overrideService = overrideService;
+        _p2p = p2p;
+        _journal = new RatingJournal(() => _p2p.CurrentValue.DataStoragePath, () => _settings.CurrentValue.KeepFullJournal, logger);
     }
 
-    /// <summary>
-    /// Updates local reputation score.
-    /// Supports both standard seniority-shielded updates (isTrapdoor = false)
-    /// and unmitigated Byzantine/cryptographic fault drops (isTrapdoor = true).
-    /// </summary>
-    public async Task ApplyLocalReputationUpdateAsync(string nodeIdTo, double baseAmount, bool isTrapdoor = true)
+    private string SelfId => _p2p.CurrentValue.EnforcedNodeIdentifier ?? string.Empty;
+    private double W => Math.Max(0.01, _settings.CurrentValue.UncertaintyWeight);
+
+    // ---------------------------------------------------------------- evidence
+
+    public void Record(string nodeId, TrustEvent ev, string reason, double weight = 1.0)
     {
-        if (string.IsNullOrEmpty(nodeIdTo)) return;
+        if (string.IsNullOrEmpty(nodeId) || IsSelf(nodeId) || weight <= 0) return;
+        var cfg = _settings.CurrentValue;
+        var now = DateTime.UtcNow;
 
-        double currentBaseScore = 0.0;
-        DateTime lastUpdated = DateTime.UtcNow;
-
-        var peerIndex = _peerTracker.GetPeerIndex(nodeIdTo);
-        if (peerIndex != null)
+        if (ev == TrustEvent.Handshake)
         {
-            currentBaseScore = peerIndex.TrustScore;
-            lastUpdated = peerIndex.LastUpdate;
+            // A reconnecting node (or one farming handshakes) does not collect evidence faster than the cooldown
+            var cooldown = TimeSpan.FromMinutes(Math.Max(0, cfg.PositiveEvidenceCooldownMinutes));
+            if (_lastPositive.TryGetValue(nodeId, out var last) && now - last < cooldown) return;
+            _lastPositive[nodeId] = now;
         }
 
-        // 1. Apply asymmetric exponential decay up to current time
-        double decayedScore = ApplyExponentialDecay(currentBaseScore, lastUpdated);
-
-        // 2. Compute effective delta based on mode (growth dampening, shielded penalty, or raw trapdoor)
-        double effectiveDelta = baseAmount;
-
-        if (baseAmount > 0)
+        double dFor = 0, dAgainst = 0, dTrap = 0;
+        switch (ev)
         {
-            // Sub-linear diminishing growth: growth slows down as rating approaches max (100)
-            double growthModifier = Math.Max(0.05, 1.0 - (Math.Max(0.0, decayedScore) / 100.0));
-            effectiveDelta = baseAmount * growthModifier;
+            case TrustEvent.Handshake: dFor = Math.Min(1.0, weight); break;
+            case TrustEvent.Trapdoor: dTrap = Math.Max(0, cfg.TrapdoorWeight) * weight; break;
+            default: dAgainst = weight; break;
         }
-        else if (baseAmount < 0 && !isTrapdoor)
+
+        double before = 0, after = 0;
+        _peerTracker.UpdateEvidence(nodeId, st =>
         {
-            // Standard negative penalty with Seniority Shielding
-            int seniorityEpochs = GetNodeHistoricalSeniority(nodeIdTo);
-            double smoothingCoeff = _ratingSettings.CurrentValue?.SenioritySmoothingCoefficient ?? 15.0;
-            double seniorityShield = seniorityEpochs > 0 ? seniorityEpochs / (double)(seniorityEpochs + smoothingCoeff) : 0.0;
+            before = OpinionLocked(nodeId, st, true).Rating;
+            DecayLocked(st, now);
+            st.EvidenceFor += dFor;
+            st.EvidenceAgainst += dAgainst;
+            st.EvidenceTrap += dTrap;
+            after = OpinionLocked(nodeId, st, true).Rating;
+            return after;
+        });
 
-            // Shield dampens up to 50% of the penalty for highly senior nodes
-            double penaltyShieldModifier = 1.0 - (0.5 * seniorityShield);
-            effectiveDelta = baseAmount * penaltyShieldModifier;
-        }
-        // Note: If baseAmount < 0 and isTrapdoor == true, effectiveDelta remains unmitigated baseAmount
-
-        double localRating = Math.Clamp(decayedScore + effectiveDelta, -50.0, 100.0);
-
-        await _peerTracker.UpdateTrustAsync(nodeIdTo, localRating);
-
-        _logger.LogInformation("[RatingService] Updated Node {NodeId}: BaseAmount={BaseAmount} (Effective={EffectiveDelta:F2}, Trapdoor={IsTrapdoor}). Prev={Prev}, Decayed={Decayed}, NewScore={NewScore}",
-            nodeIdTo, baseAmount, effectiveDelta, isTrapdoor, currentBaseScore, decayedScore, localRating);
-        P2PModule.Services.Maintenance.ConsensusEventLog.WriteRating(_p2p.CurrentValue.DataStoragePath,
-            _p2p.CurrentValue.EnforcedNodeIdentifier, nodeIdTo, effectiveDelta, localRating);
+        Log(nodeId, ev.ToString(), reason, null, dFor, dAgainst + dTrap, before, after);
     }
 
-    /// <summary>
-    /// Executes Burn Both Ends protocol: The Accused receives a penalty (trapdoor by default for cryptographic faults),
-    /// while the Accuser pays a light, non-trapdoor collateral stake burn.
-    /// </summary>
-    public async Task ApplyBurnBothEndsAccusationAsync(string accuserNodeId, string accusedNodeId, double accusedPenalty = -40.0, bool isTrapdoorFault = true)
+    public void RecordReport(string reporterId, string subjectId, double evidenceFor, double evidenceAgainst, double trap, string via)
     {
-        if (string.IsNullOrEmpty(accusedNodeId)) return;
+        if (string.IsNullOrEmpty(reporterId) || string.IsNullOrEmpty(subjectId)) return;
+        if (reporterId.Equals(subjectId, StringComparison.OrdinalIgnoreCase) || IsSelf(reporterId) || IsSelf(subjectId)) return;
+        evidenceFor = Sane(evidenceFor);
+        evidenceAgainst = Sane(evidenceAgainst);
+        trap = Sane(trap);
+        var now = DateTime.UtcNow;
+        var cfg = _settings.CurrentValue;
 
-        // 1. Dock the Accused node
-        await ApplyLocalReputationUpdateAsync(accusedNodeId, accusedPenalty, isTrapdoor: isTrapdoorFault);
-
-        // 2. Dock the Accuser node (always isTrapdoor = false so the accuser only pays a light, seniority-shielded stake tax)
-        if (!string.IsNullOrEmpty(accuserNodeId) && !string.Equals(accuserNodeId, accusedNodeId, StringComparison.OrdinalIgnoreCase))
+        int accusations = 0;
+        double before = 0, after = 0;
+        bool changed = false;
+        _peerTracker.UpdateEvidence(subjectId, st =>
         {
-            double baseBurn = -2.0; // Light stake tax
-            await ApplyLocalReputationUpdateAsync(accuserNodeId, baseBurn, isTrapdoor: false);
+            before = OpinionLocked(subjectId, st, true).Rating;
+            st.Reports.TryGetValue(reporterId, out var prev);
+            if (prev != null)
+            {
+                // Only new proofs count as new accusations; a report repeating the same trap evidence is not news
+                double k = Math.Max(1, cfg.TrapdoorWeight);
+                if (trap > prev.Trap + k / 2) accusations = (int)Math.Round((trap - prev.Trap) / k);
+                changed = Math.Abs(prev.For - evidenceFor) > 0.01 || Math.Abs(prev.Against - evidenceAgainst) > 0.01 || accusations > 0;
+            }
+            else
+            {
+                accusations = trap >= Math.Max(1, cfg.TrapdoorWeight) / 2 ? (int)Math.Round(trap / Math.Max(1, cfg.TrapdoorWeight)) : 0;
+                changed = evidenceFor > 0 || evidenceAgainst > 0 || accusations > 0;
+            }
+            st.Reports[reporterId] = new TrustReport { For = evidenceFor, Against = evidenceAgainst, Trap = Math.Max(trap, prev?.Trap ?? 0), ReceivedUtc = now };
+            // Reports past their age no longer count: drop them from the state too
+            foreach (var old in st.Reports.Where(kv => (now - kv.Value.ReceivedUtc).TotalDays > Math.Max(0.1, cfg.ReportMaxAgeDays)).Select(kv => kv.Key).ToList())
+                st.Reports.Remove(old);
+            after = OpinionLocked(subjectId, st, true).Rating;
+            return after;
+        });
+
+        if (changed)
+            Log(subjectId, "Report", via, reporterId, evidenceFor, evidenceAgainst, before, after);
+        if (accusations > 0)
+            ApplyBurnBothEndsAccusation(reporterId, subjectId, accusations, $"{reporterId} reports {accusations} proof(s) we cannot check ({via})");
+    }
+
+    public void ApplyBurnBothEndsAccusation(string accuserNodeId, string accusedNodeId, int accusations, string reason)
+    {
+        if (string.IsNullOrEmpty(accusedNodeId) || string.IsNullOrEmpty(accuserNodeId) || accusations <= 0) return;
+        if (accuserNodeId.Equals(accusedNodeId, StringComparison.OrdinalIgnoreCase) || IsSelf(accusedNodeId)) return;
+        var cfg = _settings.CurrentValue;
+        var accuser = GetOpinion(accuserNodeId, includeReports: false);
+        var now = DateTime.UtcNow;
+
+        // The accused: as much as we believe the accuser (an accuser we don't trust changes nothing)
+        double against = Math.Max(0, cfg.UnprovenAccusationWeight) * accuser.Belief * accusations;
+        if (against > 0)
+        {
+            double b0 = 0, b1 = 0;
+            _peerTracker.UpdateEvidence(accusedNodeId, st =>
+            {
+                b0 = OpinionLocked(accusedNodeId, st, true).Rating;
+                DecayLocked(st, now);
+                st.EvidenceIndirect += against;
+                b1 = OpinionLocked(accusedNodeId, st, true).Rating;
+                return b1;
+            });
+            Log(accusedNodeId, "Accused", reason, accuserNodeId, 0, against, b0, b1);
+        }
+
+        // The accuser stakes some of its own standing: more when we know little about it
+        if (!IsSelf(accuserNodeId))
+        {
+            double stake = Math.Max(0, cfg.AccuserStake) * (0.5 + 0.5 * accuser.Uncertainty) * accusations;
+            double a0 = 0, a1 = 0;
+            _peerTracker.UpdateEvidence(accuserNodeId, st =>
+            {
+                a0 = OpinionLocked(accuserNodeId, st, true).Rating;
+                DecayLocked(st, now);
+                st.EvidenceIndirect += stake;
+                a1 = OpinionLocked(accuserNodeId, st, true).Rating;
+                return a1;
+            });
+            Log(accuserNodeId, "AccuserStake", reason, null, 0, stake, a0, a1);
         }
     }
 
-    /// <summary>
-    /// Computes effective trust score applying exponential decay up to DateTime.UtcNow 
-    /// and evaluates administrative overrides.
-    /// Synchronizes runtime peer cache in PeerTracker so UI and query states remain aligned.
-    /// </summary>
+    // ---------------------------------------------------------------- opinions
+
+    public TrustOpinion GetOpinion(string nodeId, bool includeReports = true)
+    {
+        if (string.IsNullOrEmpty(nodeId)) return Opinion(0, 0);
+        var st = _peerTracker.GetPeerIndex(nodeId);
+        if (st == null) return Opinion(0, 0);
+        lock (st) return OpinionLocked(nodeId, st, includeReports);
+    }
+
+    public TrustReportItem GetOwnEvidence(string nodeId)
+    {
+        var item = new TrustReportItem { NodeId = nodeId };
+        var st = string.IsNullOrEmpty(nodeId) ? null : _peerTracker.GetPeerIndex(nodeId);
+        if (st == null) return item;
+        lock (st)
+        {
+            var (r, s, trap, _) = DecayedOwn(st, DateTime.UtcNow);
+            item.For = Math.Round(r, 4);
+            item.Against = Math.Round(s, 4);
+            item.Trap = Math.Round(trap, 4);
+        }
+        return item;
+    }
+
+    public List<TrustReportItem> GetOwnReports()
+    {
+        var list = new List<TrustReportItem>();
+        foreach (var peer in _peerTracker.GetLastSeenNodes(PeerTracker.DefaultNodeComparer))
+        {
+            string? id = peer?.Identity?.NodeId;
+            if (string.IsNullOrEmpty(id) || IsSelf(id)) continue;
+            var own = GetOwnEvidence(id);
+            if (own.For + own.Against + own.Trap > 0.001) list.Add(own);
+        }
+        return list;
+    }
+
     public double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true)
     {
-        double localRating = 0.0;
-        var peerIndex = _peerTracker.GetPeerIndex(nodeId);
-        if (peerIndex != null)
-        {
-            localRating = ApplyExponentialDecay(peerIndex.TrustScore, peerIndex.LastUpdate);
-        }
+        double rating = GetOpinion(nodeId).Rating;
+        double effective = applyOverrides ? _overrideService.OverridenScore(nodeId, rating) : rating;
 
-        // Synchronize in-memory runtime peer cache with actualized decayed trust score
+        // Keep the runtime peer cache in step, so pages and sorting see the current value
         var runtimePeer = _peerTracker.GetPeer(nodeId, historic: false);
-        if (runtimePeer != null)
-        {
-            runtimePeer.TrustScore = applyOverrides
-                ? _overrideService.OverridenScore(nodeId, localRating)
-                : localRating;
-        }
-
-        if (applyOverrides)
-        {
-            return _overrideService.OverridenScore(nodeId, localRating);
-        }
-
-        return localRating;
+        if (runtimePeer != null) runtimePeer.TrustScore = effective;
+        return effective;
     }
 
-    /// <summary>
-    /// Calculates exponential rating decay/indulgence based on days passed since last update.
-    /// </summary>
-    private double ApplyExponentialDecay(double currentScore, DateTime lastUpdatedUtc)
-    {
-        double daysPassed = (DateTime.UtcNow - lastUpdatedUtc).TotalDays;
-        if (daysPassed <= 0) return currentScore;
-
-        var settings = _ratingSettings.CurrentValue;
-
-        if (currentScore > 0)
-        {
-            double decayRate = settings?.PositiveTrustDecayRate ?? 0.05;
-            return currentScore * Math.Exp(-decayRate * daysPassed);
-        }
-        else if (currentScore < 0)
-        {
-            double indulgenceRate = settings?.NegativeTrustIndulgenceRate ?? 0.25;
-            return currentScore * Math.Exp(-indulgenceRate * daysPassed);
-        }
-
-        return 0.0;
-    }
-
-    /// <summary>
-    /// Validates whether a node has enough effective trust to participate in WebRTC tunnels or signaling streams,
-    /// enforcing administrative whitelist and blacklist gates.
-    /// </summary>
     public bool IsConnectivityValid(string nodeId, bool applyOverrides = true)
     {
-        double effectiveScore = GetEffectiveTrustScore(nodeId, applyOverrides);
-
-        if (applyOverrides)
-        {
-            // Delegate connectivity permission directly to override service rules (ForceWhitelist/ForceBlacklist/Default checks)
-            effectiveScore = _overrideService.OverridenScore(nodeId, effectiveScore);
-        }
-
-        double minimumTrust = _ratingSettings.CurrentValue?.MinimumTrustThreshold ?? -10.0;
-        return effectiveScore >= minimumTrust;
+        double effective = GetEffectiveTrustScore(nodeId, applyOverrides);
+        return effective >= _settings.CurrentValue.MinimumTrustThreshold;
     }
 
-    /// <summary>
-    /// Extracts the integer count of distinct historical days this node identity has been verified on disk.
-    /// </summary>
+    public double GetConsensusWeight(string nodeId)
+    {
+        if (IsSelf(nodeId)) return 1.0;
+        double rating = _overrideService.OverridenScore(nodeId, GetOpinion(nodeId).Rating);
+        if (rating < _settings.CurrentValue.MinimumTrustThreshold) return 0.0;
+        return Math.Max(0.0, GetOpinion(nodeId).Belief);
+    }
+
     public int GetNodeHistoricalSeniority(string nodeId)
     {
         var peerIndex = _peerTracker.GetPeerIndex(nodeId);
-        if (peerIndex == null) return 0;
-
-        return peerIndex.IndexEpochs.Count();
+        return peerIndex?.IndexEpochs.Count ?? 0;
     }
 
-    public void PruneHistory(string nodeId)
+    public void PruneHistory(string nodeId) => _lastPositive.TryRemove(nodeId, out _);
+
+    // ---------------------------------------------------------------- math
+
+    /// <summary>Opinion of X from its state (caller holds X's lock). Reporters' states are read under their own locks.</summary>
+    private TrustOpinion OpinionLocked(string nodeId, NodePersistentState st, bool includeReports)
     {
-        _localObservationMatrix.TryRemove(nodeId, out _);
+        var now = DateTime.UtcNow;
+        var cfg = _settings.CurrentValue;
+        var (r, s, trap, indirect) = DecayedOwn(st, now);
+        double R = r, S = s + trap + indirect;
+
+        if (includeReports && st.Reports.Count > 0)
+        {
+            double maxAge = Math.Max(0.1, cfg.ReportMaxAgeDays);
+            foreach (var (reporter, rep) in st.Reports)
+            {
+                if (reporter.Equals(nodeId, StringComparison.OrdinalIgnoreCase)) continue;
+                double ageDays = (now - rep.ReceivedUtc).TotalDays;
+                if (ageDays > maxAge) continue;
+                double rr = rep.For * Math.Exp(-Math.Max(0, cfg.PositiveDecayPerDay) * Math.Max(0, ageDays));
+                double ss = rep.Against * Math.Exp(-Math.Max(0, cfg.NegativeDecayPerDay) * Math.Max(0, ageDays));
+                if (rr + ss <= 0) continue;
+
+                // Our trust in the reporter: own evidence only (one step, no recursion through others' reports).
+                // Read without its lock (plain numbers): taking a second lock here could deadlock with the reverse case.
+                var rst = _peerTracker.GetPeerIndex(reporter);
+                if (rst == null || ReferenceEquals(rst, st)) continue;
+                var trustInReporter = OwnOpinionLocked(rst, now);
+                if (trustInReporter.Belief <= 0) continue;
+
+                var (dr, ds) = Discount(trustInReporter, rr, ss);
+                R += dr;
+                S += ds;
+            }
+        }
+        return Opinion(R, S);
     }
 
-    public void Dispose()
+    private TrustOpinion OwnOpinionLocked(NodePersistentState st, DateTime now)
     {
-        _localObservationMatrix.Clear();
+        var (r, s, trap, indirect) = DecayedOwn(st, now);
+        return Opinion(r, s + trap + indirect);
+    }
+
+    /// <summary>Discounting of a report (r, s) by our opinion of its reporter, back to evidence.</summary>
+    private (double For, double Against) Discount(TrustOpinion reporter, double r, double s)
+    {
+        double w = W;
+        double n = r + s + w;
+        double b = r / n, d = s / n, u = w / n;
+        double b2 = reporter.Belief * b;
+        double d2 = reporter.Belief * d;
+        double u2 = reporter.Disbelief + reporter.Uncertainty + reporter.Belief * u;
+        if (u2 <= 1e-9) return (0, 0);
+        return (w * b2 / u2, w * d2 / u2);
+    }
+
+    private TrustOpinion Opinion(double r, double s)
+    {
+        double w = W;
+        double n = Math.Max(0, r) + Math.Max(0, s) + w;
+        return new TrustOpinion(Math.Max(0, r) / n, Math.Max(0, s) / n, w / n, r, s);
+    }
+
+    private (double R, double S, double Trap, double Indirect) DecayedOwn(NodePersistentState st, DateTime now)
+    {
+        var cfg = _settings.CurrentValue;
+        double days = st.EvidenceUpdated == DateTime.MinValue ? 0 : Math.Max(0, (now - st.EvidenceUpdated).TotalDays);
+        return (st.EvidenceFor * Math.Exp(-Math.Max(0, cfg.PositiveDecayPerDay) * days),
+                st.EvidenceAgainst * Math.Exp(-Math.Max(0, cfg.NegativeDecayPerDay) * days),
+                st.EvidenceTrap * Math.Exp(-Math.Max(0, cfg.TrapdoorDecayPerDay) * days),
+                st.EvidenceIndirect * Math.Exp(-Math.Max(0, cfg.NegativeDecayPerDay) * days));
+    }
+
+    private void DecayLocked(NodePersistentState st, DateTime now)
+    {
+        var (r, s, trap, indirect) = DecayedOwn(st, now);
+        st.EvidenceFor = r;
+        st.EvidenceAgainst = s;
+        st.EvidenceTrap = trap;
+        st.EvidenceIndirect = indirect;
+        st.EvidenceUpdated = now;
+    }
+
+    private static double Sane(double v) => double.IsFinite(v) ? Math.Clamp(v, 0, 100000) : 0;
+
+    private bool IsSelf(string nodeId) => !string.IsNullOrEmpty(SelfId) && nodeId.Equals(SelfId, StringComparison.OrdinalIgnoreCase);
+
+    private void Log(string nodeId, string kind, string reason, string? from, double dFor, double dAgainst, double before, double after)
+    {
+        _logger.LogInformation("[Rating] {NodeId}: {Kind} ({Reason}){From} r+{For:F2} s+{Against:F2}; rating {Before:F1} -> {After:F1}",
+            nodeId, kind, reason, from == null ? string.Empty : $" from {from}", dFor, dAgainst, before, after);
+        P2PModule.Services.Maintenance.ConsensusEventLog.WriteRating(_p2p.CurrentValue.DataStoragePath, SelfId, nodeId, after - before, after);
+        _journal.Write(nodeId, kind, reason, from, dFor, dAgainst, before, after, GetOpinion(nodeId));
     }
 }

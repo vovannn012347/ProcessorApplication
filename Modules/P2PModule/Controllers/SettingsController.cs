@@ -244,10 +244,12 @@ public class SettingsController : Controller
             return;
         }
 
-        if (model.ConsensusSelfTrust < 0.0 || model.ConsensusSelfTrust > 1.0)
-        {
-            ModelState.AddModelError($"Rating.{nameof(model.ConsensusSelfTrust)}", "Subjective index identity weight ratio must evaluate directly within continuous bounds 0.0 and 1.0.");
-        }
+        if (model.UncertaintyWeight <= 0)
+            ModelState.AddModelError($"Rating.{nameof(model.UncertaintyWeight)}", "The uncertainty weight W must be above 0.");
+        if (model.MinimumTrustThreshold < -100 || model.MinimumTrustThreshold > 100)
+            ModelState.AddModelError($"Rating.{nameof(model.MinimumTrustThreshold)}", "The minimum rating must be between -100 and 100.");
+        if (model.PositiveDecayPerDay < 0 || model.NegativeDecayPerDay < 0 || model.TrapdoorDecayPerDay < 0)
+            ModelState.AddModelError(string.Empty, "Decay rates cannot be negative.");
     }
 
     #endregion
@@ -354,14 +356,20 @@ public class SettingsController : Controller
     private async Task ProcessSaveRating(RatingSettings model)
     {
         if (model == null) return;
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.HandshakeRepDelta)}", model.HandshakeRepDelta);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.SenioritySmoothingCoefficient)}", model.SenioritySmoothingCoefficient);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UncertaintyWeight)}", model.UncertaintyWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrapdoorWeight)}", model.TrapdoorWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UnprovenAccusationWeight)}", model.UnprovenAccusationWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.AccuserStake)}", model.AccuserStake);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveDecayPerDay)}", model.PositiveDecayPerDay);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.NegativeDecayPerDay)}", model.NegativeDecayPerDay);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrapdoorDecayPerDay)}", model.TrapdoorDecayPerDay);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ReportMaxAgeDays)}", model.ReportMaxAgeDays);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveEvidenceCooldownMinutes)}", model.PositiveEvidenceCooldownMinutes);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.MinimumTrustThreshold)}", model.MinimumTrustThreshold);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveTrustDecayRate)}", model.PositiveTrustDecayRate);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.NegativeTrustIndulgenceRate)}", model.NegativeTrustIndulgenceRate);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ConsensusSelfTrust)}", model.ConsensusSelfTrust);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ReportExchangeMinutes)}", model.ReportExchangeMinutes);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ConsensusOutOfTImeStartThreshold)}", model.ConsensusOutOfTImeStartThreshold);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ConsensusOutOfTImePrice)}", model.ConsensusOutOfTImePrice);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.KeepFullJournal)}", model.KeepFullJournal);
     }
 
     #endregion

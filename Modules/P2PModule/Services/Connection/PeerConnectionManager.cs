@@ -1364,8 +1364,8 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                             MarkOnline(nodeId);
 
                             await BumpPeerConnectivityAsync(nodeId);
-                            //todo: throtttle once per day
-                            await _ratingService.ApplyLocalReputationUpdateAsync(nodeId, baseAmount: 1);
+                            // Counts at most once per cooldown (RatingSettings.PositiveEvidenceCooldownMinutes)
+                            _ratingService.Record(nodeId, TrustEvent.Handshake, "connection established (outgoing)");
                             return conn;
                         }
                     }
@@ -1725,8 +1725,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             conn.LastActivity = DateTime.UtcNow;
 
             conn.ConnectionTypes.Add("inbound");
-            //todo: throttle once per day
-            await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, baseAmount: 1);
+            _ratingService.Record(senderNodeId, TrustEvent.Handshake, "connection established (incoming)");
 
             var peer = _peerTracker.GetPeer(senderNodeId);
             if (peer != null) conn.UpdateOffset(peer.ClockOffsetMs);
@@ -1838,8 +1837,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             try { 
 
                 conn.PeerConnection.setRemoteDescription(new RTCSessionDescriptionInit { sdp = answerSdp, type = RTCSdpType.answer });
-                //todo:throttle once per day
-                await _ratingService.ApplyLocalReputationUpdateAsync(targetNodeId, baseAmount: 1);
+                _ratingService.Record(targetNodeId, TrustEvent.Handshake, "connection answered");
             }
             catch { await KillConnectionAsync(targetNodeId, "RemoteDescription setup crashed"); }
         }

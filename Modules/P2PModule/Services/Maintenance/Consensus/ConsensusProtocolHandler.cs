@@ -504,9 +504,9 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             return "BUSY";
         }
 
-        _logger.LogInformation("[Consensus Protocol] Received signed ConsensusStartPing from {SenderNodeId}{NewKey}. Debuffing its rating (it starts the consensus) and starting session...",
+        // Starting a consensus is not evidence against anyone (it used to cost the starter rating)
+        _logger.LogInformation("[Consensus Protocol] Received signed ConsensusStartPing from {SenderNodeId}{NewKey}. Starting session...",
             senderNodeId, verdict == SignedRequestVerdict.OkNewKey ? " (on a new key its earlier key vouches for)" : string.Empty);
-        await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -5);
 
         var newSession = await _sessionManager.TryAcquireSessionAsync(_identity.NodeId);
         if (newSession != null)
@@ -700,27 +700,29 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
             case SignedRequestVerdict.Replay:
                 _logger.LogWarning("[Anti-Tamper Guard] {What} from {SenderNodeId} is stale or a repeat; refused.", what, senderNodeId);
-                await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -10);
+                _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"{what}: stale or repeated signed request");
                 return (verdict, "FUCK_TIMESTAMP");
 
             case SignedRequestVerdict.WrongSender:
             case SignedRequestVerdict.WrongTarget:
                 _logger.LogWarning("[Anti-Tamper Guard] {What} arriving from {SenderNodeId} was signed by {From} for {To}: passed on from elsewhere. Refused; evidence kept.",
                     what, senderNodeId, req?.NodeIdFrom, req?.NodeIdTo);
-                await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -10);
+                // Proof we check ourselves: a request signed by another node, for another node, passed on by this one
+                _ratingService.Record(senderNodeId, TrustEvent.Trapdoor, $"{what}: passed on a signed request of {req?.NodeIdFrom} for {req?.NodeIdTo}");
                 SaveRequestEvidence(verdict, senderNodeId, req, what);
                 return (verdict, "FUCK_NOT_YOURS");
 
             case SignedRequestVerdict.KeyChangeUnproven:
                 _logger.LogWarning("[Anti-Tamper Guard] {What} from {SenderNodeId} is signed with a key we have not seen for it, and nothing shows {SenderNodeId} changed keys (no earlier key vouches for it). Refused; evidence kept.",
                     what, senderNodeId, senderNodeId);
-                await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -15);
+                // Not a proof against the real node (anyone can claim its id with a new key): mild, and refused
+                _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"{what}: signed with an unknown key, no key change proven");
                 SaveRequestEvidence(verdict, senderNodeId, req, what);
                 return (verdict, "FUCK_YOU_ARE");
 
             default:
                 _logger.LogWarning("[Anti-Tamper Guard] Signature verification failed on {What} from {SenderNodeId}. Refused; evidence kept.", what, senderNodeId);
-                await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -15);
+                _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"{what}: signature does not verify");
                 SaveRequestEvidence(verdict, senderNodeId, req, what);
                 return (verdict, "FUCK_YOU_ARE");
         }
@@ -1006,8 +1008,8 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             {
                 if (result.Payload.StartsWith("FUCK", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Being refused is not evidence against the one refusing
                     _logger.LogWarning("[Anti-Tamper Guard] Signature exchange rejected by target {TargetNodeId}: {Status}", targetNodeId, result.Payload);
-                    await _ratingService.ApplyLocalReputationUpdateAsync(targetNodeId, -5);
                     return;
                 }
 
@@ -1093,7 +1095,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             var req = JsonSerializer.Deserialize<ConsensusSignatureRequestPayload>(frame.SerializedPayload);
             if (req == null)
             {
-                await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -5);
+                _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, "malformed signature request");
                 return "FUCK_THIS_REQUEST";
             }
 
@@ -1146,8 +1148,8 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         }
         catch (Exception ex)
         {
+            // Our own failure is not evidence against the sender
             _logger.LogError(ex, "[Consensus Protocol] Error handling signature request from {SenderNodeId}.", senderNodeId);
-            await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -5);
             return "FUCK_SIGNATURE";
         }
     }
@@ -1207,8 +1209,8 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                     else if (registration == DeltaRegistration.InvalidSignature)
                     {
                         // Only a signature that fails against a key we DO know is evidence of tampering
-                        _logger.LogWarning("[Anti-Tamper Guard] Downloaded delta {DeltaId} from {Sender} failed signature validation. Applying reputation penalty.", assignedDeltaId, senderNodeId);
-                        await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -15);
+                        _logger.LogWarning("[Anti-Tamper Guard] Downloaded delta {DeltaId} from {Sender} failed signature validation. Counted against the sender.", assignedDeltaId, senderNodeId);
+                        _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"served delta {assignedDeltaId} whose signature fails");
                     }
                     // Failed: skipped, logged by the session manager, no penalty. Unknown signers no longer block a
                     // delta: it is registered and its nodes stay doubtful until another source confirms them.
@@ -1218,7 +1220,6 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         catch (Exception ex)
         {
             _logger.LogError(ex, "[Consensus Protocol] Error processing delta ping from {SenderNodeId}.", senderNodeId);
-            await _ratingService.ApplyLocalReputationUpdateAsync(senderNodeId, -5);
             return "FUCK_THIS_REQUEST";
         }
 
@@ -1498,7 +1499,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                                 TrustScore = peerHistoric.TrustScore,
                                 LastSeen = peerHistoric.LastSeen
                             };
-                            await _mergeEngine.StageIncomingNodeSetAsync(session.StagingOperation!, delta.SourceNodeId, new List<PeerNodeTransferred> { transferred });
+                            await _mergeEngine.StageIncomingNodeSetAsync(session.StagingOperation!, delta.SourceNodeId, new List<PeerNodeTransferred> { transferred }, senderOwnsReports: false);
                         }
                     }
                 }
@@ -1669,7 +1670,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         int strikes = _withholdStrikes.AddOrUpdate(targetNodeId, 1, (_, n) => n + 1);
         if (strikes < 2) return;
         _logger.LogWarning("[Anti-Tamper Guard] {TargetNodeId} accepted a merge and sent no records ({Strikes} times). Penalizing; evidence kept.", targetNodeId, strikes);
-        await _ratingService.ApplyLocalReputationUpdateAsync(targetNodeId, -5);
+        _ratingService.Record(targetNodeId, TrustEvent.Misbehaviour, $"accepted a merge and sent no records ({strikes} times)");
         if (session.StagingOperation != null)
             ConsensusEvidenceStore.Write(session.StagingOperation.EvidenceDir, new ConsensusEvidence
             {
@@ -2124,12 +2125,17 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
                 if (historic?.Identity != null)
                 {
+                    // Trust in a record we send is our OWN evidence only, never what we heard from others (one step)
+                    var own = _ratingService.GetOwnEvidence(historic.Identity.NodeId);
                     list.Add(new PeerNodeTransferred
                     {
                         Identity = historic.Identity,
                         Signatures = historic.Signatures ?? new List<SignatureEnvelope>(),
                         SignatureScore = historic.SignatureScore,
-                        TrustScore = historic.TrustScore,
+                        TrustScore = OwnRating(own),
+                        OwnFor = own.For,
+                        OwnAgainst = own.Against,
+                        OwnTrap = own.Trap,
                         LastSeen = historic.LastSeen
                     });
                 }
@@ -2138,6 +2144,12 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         }
 
         return list;
+    }
+
+    private double OwnRating(TrustReportItem own)
+    {
+        double against = own.Against + own.Trap;
+        return Math.Round(100.0 * (own.For - against) / (own.For + against + 2.0), 2);
     }
 
     private void RegisterConsensusNetworkHandlers()

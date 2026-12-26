@@ -32,6 +32,11 @@ public interface IPeerTracker
     Task UpdatePeerActivityAsync(string nodeId);
     Task UpdatePeerWasSeenByAsync(string nodeId, string seenBy);
     Task UpdateTrustAsync(string nodeId, double amount);
+    /// <summary>
+    /// Changes a node's persistent state (evidence, reports) under its lock; <paramref name="mutate"/> returns the
+    /// node's new rating, which is cached as TrustScore. Creates the state if missing. Written to disk with the next flush.
+    /// </summary>
+    void UpdateEvidence(string nodeId, Func<NodePersistentState, double> mutate);
     void RemovePeer(string nodeId);
 
     // New API Methods added for explicit Epoch Vector manipulation and querying
@@ -476,6 +481,21 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
     }
 
 
+    public void UpdateEvidence(string nodeId, Func<NodePersistentState, double> mutate)
+    {
+        if (string.IsNullOrEmpty(nodeId)) return;
+        var state = _nodeIndex.GetOrAdd(nodeId, id => new NodePersistentState { NodeId = id });
+        double rating;
+        lock (state)
+        {
+            rating = mutate(state);
+            state.TrustScore = rating;
+            state.LastUpdate = DateTime.UtcNow;
+        }
+        if (_nodesCache.TryGetValue(nodeId, out var runtimeNode)) runtimeNode.TrustScore = rating;
+        Volatile.Write(ref _isWritePending, 1);
+    }
+
     /// <summary>
     /// Directly updates and synchronizes absolute trust scores in memory across Node Persistent Index 
     /// and Peer Cache without performing direct disk writes.
@@ -645,7 +665,9 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
 
             // 4. Push finalized payloads down onto raw storage file partitions
             await File.WriteAllTextAsync(nodePath, JsonSerializer.Serialize(currentMemoryNode, new JsonSerializerOptions { WriteIndented = true }));
-            await File.WriteAllTextAsync(clockPath, JsonSerializer.Serialize(diskClockState, new JsonSerializerOptions { WriteIndented = true }));
+            string clockJson;
+            lock (diskClockState) clockJson = JsonSerializer.Serialize(diskClockState, new JsonSerializerOptions { WriteIndented = true });   // evidence changes under this lock
+            await File.WriteAllTextAsync(clockPath, clockJson);
         }
     }
 
@@ -732,7 +754,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
                     }
                     else
                     {
-                        string json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                        string json; lock (state) json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
                         File.WriteAllText(clockPath, json);
                     }
                 }

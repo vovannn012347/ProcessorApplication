@@ -139,11 +139,12 @@ public sealed class EvilBehaviour : IEvilBehaviour
             foreach (var n in nodes)
             {
                 if (n.Identity?.NodeId == null) continue;
-                if (_victims.Contains(n.Identity.NodeId)) { n.TrustScore = -50; down++; }
-                else if (n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase)) n.TrustScore = 100;
-                else if (accomplices.Contains(n.Identity.NodeId)) { n.TrustScore = 100; up++; }
+                // Lies about its own evidence: the only trust others take from a record (one step)
+                if (_victims.Contains(n.Identity.NodeId)) { n.OwnFor = 0; n.OwnAgainst = 50; n.OwnTrap = 0; n.TrustScore = -96; down++; }
+                else if (n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase)) { n.OwnFor = 50; n.OwnAgainst = 0; n.OwnTrap = 0; n.TrustScore = 96; }
+                else if (accomplices.Contains(n.Identity.NodeId)) { n.OwnFor = 50; n.OwnAgainst = 0; n.OwnTrap = 0; n.TrustScore = 96; up++; }
             }
-            if (down > 0 || up > 0) Log("slander", toNodeId, $"reported {down} node(s) at trust -50" + (up > 0 ? $", {up} accomplice(s) at 100" : ""));
+            if (down > 0 || up > 0) Log("slander", toNodeId, $"reported {down} node(s) with 50 evidence against" + (up > 0 ? $", {up} accomplice(s) with 50 for" : ""));
         }
 
         if (pick == "equivocate")
@@ -157,7 +158,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
             if (variantB) self.SignalingEndpoints = self.SignalingEndpoints.Concat(new[] { "equivocation.invalid:1" }).ToList();
             self.Signature = P2PCrypto.SignData(self.GetNodeDataHash(), keys.PrivateSignatureKey);
             nodes.RemoveAll(n => n.Identity?.NodeId != null && n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase));
-            nodes.Add(new PeerNodeTransferred { Identity = self, TrustScore = 100, LastSeen = DateTime.UtcNow });
+            nodes.Add(new PeerNodeTransferred { Identity = self, LastSeen = DateTime.UtcNow });
             Log("equivocate", toNodeId, $"self-record variant {(variantB ? "B" : "A")} at {_equivocationTime:O}");
         }
 

@@ -201,12 +201,12 @@ public class GossipNodeUpdatesHandler : IHostedService, IDisposable
                     if (totalDumpedCount > maxAllowedFresh)
                     {
                         int overage = totalDumpedCount - maxAllowedFresh;
-                        int finalDemotionPenalty = Math.Min(newNodesFromThisTrackerCount, overage) * _gossipSetting.CurrentValue.NodeDripPenalty;
 
-                        _logger.LogWarning("[Sybil Guard] Tracker {FromNodeId} exceeded fresh identity limit. Enforcing trust penalty: -{Penalty}.",
-                            fromNodeId, finalDemotionPenalty);
+                        _logger.LogWarning("[Sybil Guard] Tracker {FromNodeId} exceeded fresh identity limit ({Overage} over). Counted against {Origin}.",
+                            fromNodeId, Math.Min(newNodesFromThisTrackerCount, overage), message.OriginNodeId);
 
-                        await _ratingService.ApplyLocalReputationUpdateAsync(message.OriginNodeId, -finalDemotionPenalty);
+                        _ratingService.Record(message.OriginNodeId, TrustEvent.Misbehaviour,
+                            $"floods fresh identities ({Math.Min(newNodesFromThisTrackerCount, overage)} over the limit)");
                     }
                 }
             }

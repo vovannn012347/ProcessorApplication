@@ -57,7 +57,12 @@ public class PeerNodeTransferred
     public List<SignatureEnvelope> Signatures { get; set; } = new();
     public int SignatureScore { get; set; } = 0;
     //public Dictionary<string, byte[]> Refresh { get; set; } = new();
+    /// <summary>The sender's rating of this node (-100..100), from its OWN evidence only. Opinion, not signed.</summary>
     public double TrustScore { get; set; } = 0;
+    /// <summary>The sender's own evidence about this node (never what it heard from others). Opinion, not signed.</summary>
+    public double OwnFor { get; set; }
+    public double OwnAgainst { get; set; }
+    public double OwnTrap { get; set; }
 
     public DateTime LastSeen { get; set; } = DateTime.MinValue;
 }
@@ -124,6 +129,30 @@ public class NodePersistentState
     public HashSet<string> IndexEpochs { get; set; } = new();
     public string LastIndexEpoch { get; set; } = string.Empty;
     //persistent info
+    /// <summary>Rating -100..100 as last computed (cache for sorting and pages; RatingService computes it fresh).</summary>
     public double TrustScore { get; set; } = 0;
     public DateTime LastUpdate { get; set; } = DateTime.MinValue;
+
+    // Own evidence about this node (see RatingService), as of EvidenceUpdated (decay applies from then)
+    /// <summary>r: own evidence for (passed handshakes / challenges).</summary>
+    public double EvidenceFor { get; set; }
+    /// <summary>s: own evidence against (failed challenges, protocol misbehaviour, slander).</summary>
+    public double EvidenceAgainst { get; set; }
+    /// <summary>s_trap: own cryptographic proofs against it, K each.</summary>
+    public double EvidenceTrap { get; set; }
+    /// <summary>Evidence against that is not our own observation (unproven accusations taken in, accuser stakes): never reported on.</summary>
+    public double EvidenceIndirect { get; set; }
+    public DateTime EvidenceUpdated { get; set; } = DateTime.MinValue;
+    /// <summary>Other nodes' own evidence about this node, by reporter (one step only: reporters pass only their own).</summary>
+    public Dictionary<string, TrustReport> Reports { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>A reporter's own evidence about one node, as received.</summary>
+public class TrustReport
+{
+    public double For { get; set; }
+    public double Against { get; set; }
+    /// <summary>The reporter's trapdoor evidence: only the increase is used, as unproven accusations.</summary>
+    public double Trap { get; set; }
+    public DateTime ReceivedUtc { get; set; }
 }

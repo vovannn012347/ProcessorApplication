@@ -63,7 +63,9 @@ public interface IConsensusMergeEngine
     /// <summary>
     /// 2. Stage Data: Ingests incoming remote nodes (PeerNodeTransferred) into IterDir as WeightedConsensusNode after cryptographic and Subjective Logic opinion fusion.
     /// </summary>
-    Task<bool> StageIncomingNodeSetAsync(ConsensusMergeOperation operation, string remoteNodeId, List<PeerNodeTransferred> remoteNodes);
+    /// <param name="senderOwnsReports">The records came straight from remoteNodeId (swap, pull), so the trust evidence in
+    /// them is its own report. False for deltas: they may have been passed on by others, and the evidence in them is not signed.</param>
+    Task<bool> StageIncomingNodeSetAsync(ConsensusMergeOperation operation, string remoteNodeId, List<PeerNodeTransferred> remoteNodes, bool senderOwnsReports = true);
 
     /// <summary>
     /// 3. End Iteration: Promotes staged files from IterDir into MergeDir (milestone checkpoint) and clears IterDir.
@@ -231,7 +233,8 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
     public async Task<bool> StageIncomingNodeSetAsync(
         ConsensusMergeOperation operation,
         string remoteNodeId,
-        List<PeerNodeTransferred> remoteNodes)
+        List<PeerNodeTransferred> remoteNodes,
+        bool senderOwnsReports = true)
     {
         if (operation == null || remoteNodes == null || remoteNodes.Count == 0)
         {
@@ -251,25 +254,8 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
         _logger.LogInformation("[Consensus Engine] Staging incoming node set from {RemoteNodeId} into IterDir. Count: {Count}.",
             remoteNodeId, remoteNodes.Count);
 
-        // Resolve or derive the witness sender's Subjective Logic opinion state
+        // The sender's standing comes from the rating service (own evidence + discounted reports), not from records
         WeightedConsensusNode? senderNode = await GetWeightedNodeFromStagingHierarchyAsync(operation, remoteNodeId);
-        if (senderNode == null && !string.IsNullOrEmpty(remoteNodeId))
-        {
-            var senderPeer = _peerTracker.GetPeer(remoteNodeId);
-            if (senderPeer != null)
-            {
-                senderNode = CreateWeightedNodeFromPeer(senderPeer);
-            }
-        }
-
-        // Default neutral sender anchor if witness node is unindexed
-        senderNode ??= new WeightedConsensusNode
-        {
-            Belief = 0.5,
-            Disbelief = 0.0,
-            Uncertainty = 0.5,
-            NodeData = new PeerNodeHistoric { TrustScore = 25 }
-        };
 
         int stagedCount = 0;
         int rejectedCount = 0;
@@ -296,8 +282,9 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             {
                 _logger.LogWarning("[Consensus Engine] Rejecting node {NodeId} - Self-signature verification failed.", nodeId);
 
-                // Apply minor penalty to witness sender for relaying corrupt signature payload
-                ApplySenderSlanderPenalty(senderNode, operation, 0.05);
+                // Honest nodes check records before passing them on: relaying a broken one is (mild) misbehaviour
+                _ratingService.Record(remoteNodeId, TrustEvent.Misbehaviour, $"relayed a record of {nodeId} whose self-signature fails", 0.5);
+                if (senderNode != null) RefreshStagedOpinion(senderNode, operation);
                 rejectedCount++;
                 continue;
             }
@@ -307,21 +294,29 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
 
             // 2a. Trust scores are opinions, not signed facts: one source far from what the others report, on
             // several different nodes, is slander (or ballot stuffing). Settled by comparison, local evidence only.
-            foreach (var (src, subjects, value, median) in operation.Observations.ObserveTrust(nodeId, remoteNodeId, remoteNode.TrustScore))
+            // Only the sender's OWN evidence is an opinion of its own (one step); a record without any says nothing
+            bool hasReport = senderOwnsReports && !string.IsNullOrEmpty(remoteNodeId) &&
+                             remoteNode.OwnFor + remoteNode.OwnAgainst + remoteNode.OwnTrap > 0.001;
+            if (hasReport)
+                _ratingService.RecordReport(remoteNodeId, nodeId, remoteNode.OwnFor, remoteNode.OwnAgainst, remoteNode.OwnTrap, "consensus");
+            double reportedRating = hasReport ? ReportRating(remoteNode) : 0;
+            foreach (var (src, subjects, value, median) in hasReport
+                         ? operation.Observations.ObserveTrust(nodeId, remoteNodeId, reportedRating)
+                         : new List<(string Source, int Subjects, double Value, double Median)>())
             {
                 _logger.LogWarning("[Consensus Engine] {Source} reports trust scores far from what other sources report on {Subjects} nodes (e.g. {NodeId}: {Value} vs median {Median}). Penalizing; evidence kept.",
                     src, subjects, nodeId, value, median);
+                _ratingService.Record(src, TrustEvent.Slander, $"trust reports far from the other reporters' median on {subjects} nodes");
                 var srcNode = await GetWeightedNodeFromStagingHierarchyAsync(operation, src);
                 if (srcNode?.NodeData?.Identity != null && !string.IsNullOrEmpty(srcNode.NodeData.Identity.NodeId))
-                    ApplySenderSlanderPenalty(srcNode, operation, 0.1);
-                await _ratingService.ApplyLocalReputationUpdateAsync(src, -5);
+                    RefreshStagedOpinion(srcNode, operation);
                 ConsensusEvidenceStore.Write(operation.EvidenceDir, new ConsensusEvidence
                 {
                     Kind = "slander",
                     SubjectNodeId = src,
                     ConsensusDate = operation.TargetDate,
                     DetectedByNodeId = _identity.NodeId,
-                    Reason = $"Trust scores far from the median of the other sources (more than max(40, 3 x MAD)), on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence).",
+                    Reason = $"Trust scores (from the reporter's own evidence) far from the median of the other reporters (more than max(50, 3 x MAD)), on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence).",
                     Details = new { example = nodeId, value, median },
                     PenalizedNodeIds = new List<string> { src },
                 }, _logger);
@@ -402,8 +397,8 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                 targetWeighted.NodeData.LastSeenByNodeId.Add(remoteNodeId);
             }
 
-            // 4. Perform Subjective Logic Opinion Fusion based on the witness sender's recommendation
-            targetWeighted = MergeNodeRatingBasedOnSender(targetWeighted, remoteNode, senderNode);
+            // 4. The record carries our current opinion of the node (the sender's report was recorded above)
+            SetOpinion(targetWeighted);
 
             // 5. Persist historic record exclusively to IterDir (iteration staging)
             try
@@ -662,92 +657,37 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
         return null;
     }
 
-    /// <summary>
-    /// Constructs a WeightedConsensusNode from runtime PeerNodeHistoric applying Seniority Shielding.
-    /// </summary>
+    /// <summary>A staged record with our current opinion of the node (rating service: own evidence + discounted reports).</summary>
     private WeightedConsensusNode CreateWeightedNodeFromPeer(PeerNodeHistoric peer)
     {
-        double smoothing = _ratingSettings.CurrentValue.SenioritySmoothingCoefficient;
-        if (smoothing <= 0) smoothing = 7.0;
+        var weighted = new WeightedConsensusNode { NodeData = peer };
+        SetOpinion(weighted);
+        return weighted;
+    }
 
-        double seniority = _ratingService.GetNodeHistoricalSeniority(peer.Identity.NodeId);
-        double shield = seniority > 0 ? seniority / (seniority + smoothing) : 0.0;
+    private void SetOpinion(WeightedConsensusNode weighted)
+    {
+        string? id = weighted.NodeData?.Identity?.NodeId;
+        var opinion = string.IsNullOrEmpty(id) ? default : _ratingService.GetOpinion(id);
+        if (string.IsNullOrEmpty(id)) opinion = new TrustOpinion(0, 0, 1, 0, 0);
+        weighted.Belief = opinion.Belief;
+        weighted.Disbelief = opinion.Disbelief;
+        weighted.Uncertainty = opinion.Uncertainty;
+        if (weighted.NodeData != null) weighted.NodeData.TrustScore = Math.Round(opinion.Rating, 2);
+    }
 
-        // Bounded conservation rule: b + d + u = 1.0
-        double uncertainty = Math.Clamp(1.0 - shield, 0.0, 1.0);
-        double availableMassPool = 1.0 - uncertainty;
-
-        // Remap TrustScore [-50, 100] to expected probability baseline [0.0, 1.0]
-        double baseExpectation = Math.Clamp((peer.TrustScore + 50.0) / 150.0, 0.0, 1.0);
-
-        double belief = availableMassPool > 0 ? baseExpectation * availableMassPool : 0.0;
-        double disbelief = availableMassPool > 0 ? (1.0 - baseExpectation) * availableMassPool : 0.0;
-
-        return new WeightedConsensusNode
-        {
-            NodeData = peer,
-            Belief = Math.Clamp(belief, 0.0, 1.0),
-            Disbelief = Math.Clamp(disbelief, 0.0, 1.0),
-            Uncertainty = uncertainty
-        };
+    /// <summary>Rating -100..100 of a sender's own evidence on a record (for comparing reporters).</summary>
+    private double ReportRating(PeerNodeTransferred node)
+    {
+        double w = Math.Max(0.01, _ratingSettings.CurrentValue.UncertaintyWeight);
+        double against = node.OwnAgainst + node.OwnTrap;
+        double n = node.OwnFor + against + w;
+        return 100.0 * (node.OwnFor - against) / n;
     }
 
     private WeightedConsensusNode CreateWeightedNodeFromHistoric(PeerNodeHistoric peer)
     {
         return CreateWeightedNodeFromPeer(peer);
-    }
-
-    /// <summary>
-    /// Applies Subjective Logic recommendation discounting and cumulative consensus fusion rules.
-    /// Merges incoming node rating with local state based on the witness sender's trust profile.
-    /// </summary>
-    private WeightedConsensusNode MergeNodeRatingBasedOnSender(
-        WeightedConsensusNode localState,
-        PeerNodeTransferred incomingNode,
-        WeightedConsensusNode senderNode)
-    {
-        double bSender = senderNode.Belief;
-        double dSender = senderNode.Disbelief;
-        double uSender = senderNode.Uncertainty;
-
-        // Convert incoming trust score from [-50, 100] to expected probability range [0.0, 1.0]
-        double eIncoming = Math.Clamp((incomingNode.TrustScore + 50.0) / 150.0, 0.0, 1.0);
-        double bIncoming = eIncoming * 0.8;
-        double dIncoming = (1.0 - eIncoming) * 0.8;
-        double uIncoming = 0.2;
-
-        // 1. Recommendation Discounting Rule: Omega_C^{A:B} = Omega_B^A x Omega_C^B
-        double bDiscounted = bSender * bIncoming;
-        double dDiscounted = bSender * dIncoming;
-        double uDiscounted = dSender + uSender + (bSender * uIncoming);
-
-        // 2. Cumulative Consensus Fusion Rule
-        double bLocal = localState.Belief;
-        double dLocal = localState.Disbelief;
-        double uLocal = localState.Uncertainty;
-
-        double divisor = uLocal + uDiscounted - (uLocal * uDiscounted);
-        double bMerged = bLocal;
-        double dMerged = dLocal;
-        double uMerged = uLocal;
-
-        if (divisor > 0.0001)
-        {
-            bMerged = ((bLocal * uDiscounted) + (bDiscounted * uLocal)) / divisor;
-            dMerged = ((dLocal * uDiscounted) + (dDiscounted * uLocal)) / divisor;
-            uMerged = (uLocal * uDiscounted) / divisor;
-        }
-
-        // 3. Derived fused expectation and convert back to TrustScore scale [-50, 100]
-        double eMerged = bMerged + (0.5 * uMerged);
-        int mergedTrust = (int)Math.Clamp(Math.Floor(-50.0 + (150.0 * eMerged)), -50, 100);
-
-        localState.Belief = Math.Clamp(bMerged, 0.0, 1.0);
-        localState.Disbelief = Math.Clamp(dMerged, 0.0, 1.0);
-        localState.Uncertainty = Math.Clamp(uMerged, 0.0, 1.0);
-        localState.NodeData.TrustScore = mergedTrust;
-
-        return localState;
     }
 
     /// <summary>
@@ -765,10 +705,10 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             _logger.LogWarning("[Consensus Engine] {NodeId} signed {Count} different records for the same time {Time:u} (reported by {Sources}). Penalizing {NodeId}; evidence kept.",
                 nodeId, versions.Count, seen.Version.Identity.SignatureTime, string.Join(", ", versions.SelectMany(v => v.Sources).Distinct()), nodeId);
 
+            _ratingService.Record(nodeId, TrustEvent.Trapdoor, "equivocation: its own key signed different records for the same time");
             var subject = await GetWeightedNodeFromStagingHierarchyAsync(operation, nodeId);
             if (subject?.NodeData?.Identity != null && !string.IsNullOrEmpty(subject.NodeData.Identity.NodeId))
-                ApplySenderSlanderPenalty(subject, operation, 0.3);
-            await _ratingService.ApplyLocalReputationUpdateAsync(nodeId, -15);
+                RefreshStagedOpinion(subject, operation);
             penalized.Add(nodeId);
         }
 
@@ -817,7 +757,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
         }
         var contenders = byKey.Select(g => g.Merged).ToList();
 
-        var leader = operation.Observations.Leader(contenders);
+        var leader = operation.Observations.Leader(contenders, _ratingService.GetConsensusWeight);
         var leaderGroup = leader == null ? default : byKey.First(g => ReferenceEquals(g.Merged, leader));
         var penalized = new List<string>();
 
@@ -829,9 +769,9 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                 {
                     if (forger.Equals(_identity.NodeId, StringComparison.OrdinalIgnoreCase)) continue;
                     if (!operation.Observations.Settle($"forged|{nodeId}|{forger}")) continue;
+                    _ratingService.Record(forger, TrustEvent.Trapdoor, $"its own key signed a forged record of {nodeId} (the true key is proven by lineage)");
                     var forgerNode = await GetWeightedNodeFromStagingHierarchyAsync(operation, forger);
-                    if (forgerNode?.NodeData?.Identity != null) ApplySenderSlanderPenalty(forgerNode, operation, 0.2);
-                    await _ratingService.ApplyLocalReputationUpdateAsync(forger, -15);
+                    if (forgerNode?.NodeData?.Identity != null) RefreshStagedOpinion(forgerNode, operation);
                     penalized.Add(forger);
                 }
             }
@@ -865,23 +805,14 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
         return leader == null ? null : leaderGroup.Key;
     }
 
-    /// <summary>
-    /// Penalizes witness sender belief/trust score when relaying invalid or corrupt identity payloads.
-    /// </summary>
-    private void ApplySenderSlanderPenalty(WeightedConsensusNode senderNode, ConsensusMergeOperation operation, double penaltyRate)
+    /// <summary>Puts our current opinion of a node into its staged record (after an event changed it).</summary>
+    private void RefreshStagedOpinion(WeightedConsensusNode node, ConsensusMergeOperation operation)
     {
-        senderNode.Belief *= (1.0 - penaltyRate);
-        senderNode.Disbelief = (senderNode.Disbelief * (1.0 - penaltyRate)) + penaltyRate;
-        senderNode.Uncertainty = Math.Max(0.0, 1.0 - (senderNode.Belief + senderNode.Disbelief));
-
-        double currentExpectation = senderNode.Belief + (0.5 * senderNode.Uncertainty);
-        senderNode.NodeData.TrustScore = (int)Math.Clamp(Math.Floor(-50.0 + (150.0 * currentExpectation)), -50, 100);
-
+        SetOpinion(node);
         try
         {
-            string senderFilePath = Path.Combine(operation.IterDir, $"{senderNode.NodeData.Identity.NodeId}.json");
-            string json = JsonSerializer.Serialize(senderNode, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(senderFilePath, json);
+            string path = Path.Combine(operation.IterDir, $"{node.NodeData.Identity.NodeId}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(node, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }

@@ -123,6 +123,7 @@ public class P2PModuleEntryPoint : IModule
         services.AddSingleton<INodeIdentityService, NodeIdentityService>();
         services.AddSingleton<IPeerRatingOverrideService, PeerRatingOverrideService>();
         services.AddSingleton<IRatingService, RatingService>();
+        services.AddHostedService<TrustReportExchangeService>();   // own evidence with neighbours, outside consensus
         services.AddSingleton<IChallengeService, DoubleBlindChallengeService>();
 
         // 3. Storage & Tracker State

@@ -1,4 +1,4 @@
-@model List<P2PModule.Models.PeerOverrideRule>
+﻿@model List<P2PModule.Models.PeerOverrideRule>
 @{
     ViewData["Title"] = "Mesh Policy Control";
     var isAjax = Context.Request.Headers["X-Requested-With"] == "XMLHttpRequest";
@@ -18,7 +18,7 @@
                     </div>
                     <div class="actions">
                         <label class="f row"><input type="radio" name="policyType" value="whitelist" checked /> Whitelist (100)</label>
-                        <label class="f row"><input type="radio" name="policyType" value="blacklist" /> Blacklist (-50)</label>
+                        <label class="f row"><input type="radio" name="policyType" value="blacklist" /> Blacklist (-100)</label>
                     </div>
                     <div class="actions">
                         <button type="submit" id="btnApplyOverride" class="btn"><i class="fa-solid fa-bolt"></i> Set Rule</button>
@@ -55,7 +55,7 @@
                                     <td>
                                         @if (rule.ForceBlacklist)
                                         {
-                                            <span class="badge bad">Blacklist (-50)</span>
+                                            <span class="badge bad">Blacklist (-100)</span>
                                         }
                                         else if (rule.ForceWhitelist)
                                         {

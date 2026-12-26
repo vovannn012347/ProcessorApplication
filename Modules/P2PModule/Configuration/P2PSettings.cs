@@ -88,14 +88,35 @@ public class GossipSettings
     public int SeenReportCacheTtlMinutes { get; set; } = 30;
 }
 
+/// <summary>
+/// Evidence-based reputation (see RatingService). The numbers are tuning, not part of the method.
+/// </summary>
 public class RatingSettings
 {
-    public double HandshakeRepDelta { get; set; } = 2;
-    public double SenioritySmoothingCoefficient { get; set; } = 15;
-    public double MinimumTrustThreshold { get; set; } = -10;
-    public double PositiveTrustDecayRate { get; set; } = 0.05;
-    public double NegativeTrustIndulgenceRate { get; set; } = 0.25;
-    public double ConsensusSelfTrust { get; set; } = 0.6; // 0.0 to 1.0
+    /// <summary>W: prior weight of uncertainty. b = r/(N+W), d = s/(N+W), u = W/(N+W).</summary>
+    public double UncertaintyWeight { get; set; } = 2;
+    /// <summary>K: evidence against added by one self-checked cryptographic proof (forgery, equivocation, relayed signed request).</summary>
+    public double TrapdoorWeight { get; set; } = 20;
+    /// <summary>w: evidence against a node per unproven accusation, times our belief in the accuser.</summary>
+    public double UnprovenAccusationWeight { get; set; } = 5;
+    /// <summary>w_stake: evidence against the accuser per unproven accusation, times (0.5 + 0.5 u_accuser).</summary>
+    public double AccuserStake { get; set; } = 1;
+    /// <summary>λ_r: decay of evidence for, per day.</summary>
+    public double PositiveDecayPerDay { get; set; } = 0.02;
+    /// <summary>λ_s: decay of evidence against, per day.</summary>
+    public double NegativeDecayPerDay { get; set; } = 0.05;
+    /// <summary>Decay of trapdoor evidence, per day (very slow).</summary>
+    public double TrapdoorDecayPerDay { get; set; } = 0.002;
+    /// <summary>Other nodes' reports older than this are ignored.</summary>
+    public double ReportMaxAgeDays { get; set; } = 30;
+    /// <summary>A passed handshake counts as evidence at most once per peer within this many minutes.</summary>
+    public double PositiveEvidenceCooldownMinutes { get; set; } = 60;
+    /// <summary>A node whose rating (-100..100) is below this is not accepted. 0 = a new node is accepted, without weight.</summary>
+    public double MinimumTrustThreshold { get; set; } = 0;
+    /// <summary>How often own evidence is exchanged with connected peers outside consensus (minutes, 0 = never).</summary>
+    public double ReportExchangeMinutes { get; set; } = 10;
+    /// <summary>Keep every change in the rating journal for all days (test bench). Otherwise only today in detail.</summary>
+    public bool KeepFullJournal { get; set; } = false;
     /// <summary>
     /// minimum threshold to start consensus forced out of time
     /// </summary>

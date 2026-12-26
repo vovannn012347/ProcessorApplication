@@ -85,7 +85,7 @@ public class PeerRatingOverrideService : IPeerRatingOverrideService
         {
             if (rule.ForceBlacklist)
             {
-                return -50;
+                return -100;
             }
 
             if (rule.ForceWhitelist)
@@ -95,7 +95,7 @@ public class PeerRatingOverrideService : IPeerRatingOverrideService
 
             if (rule.OverrideTrustScore.HasValue)
             {
-                return Math.Clamp(rule.OverrideTrustScore.Value, -50, 100);
+                return Math.Clamp(rule.OverrideTrustScore.Value, -100, 100);
             }
         }
 

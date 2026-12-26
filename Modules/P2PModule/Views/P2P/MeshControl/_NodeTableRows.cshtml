@@ -9,7 +9,7 @@ else
     foreach (var node in Model)
     {
         bool hasOverride = Math.Abs(node.EffectiveTrustScore - node.NormalTrustScore) > 0.01;
-        var trustClass = node.EffectiveTrustScore >= 80 ? "ok-t" : node.EffectiveTrustScore >= 40 ? "warn-t" : "bad-t";
+        var trustClass = node.EffectiveTrustScore >= 50 ? "ok-t" : node.EffectiveTrustScore >= 0 ? "warn-t" : "bad-t";   // -100..100, below 0 = not accepted
         <tr>
             <td class="mono">@node.NodeId</td>
             <td>

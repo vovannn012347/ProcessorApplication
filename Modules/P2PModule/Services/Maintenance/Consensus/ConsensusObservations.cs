@@ -70,23 +70,30 @@ public sealed class ConsensusObservationLedger
         }
     }
 
-    /// <summary>For a contested node: the record we go with. Lineage to an earlier day's key wins; otherwise the one more independent sources report.</summary>
-    public ObservedVersion? Leader(IEnumerable<ObservedVersion> contenders)
+    /// <summary>
+    /// For a contested node: the record we go with. Lineage to an earlier day's key wins; otherwise the one whose
+    /// sources weigh more (weight = our belief b >= 0 in each source; without a weight function, each source counts 1).
+    /// A tie, including all sources weighing 0, decides nothing: no vote without trusted voters.
+    /// </summary>
+    public ObservedVersion? Leader(IEnumerable<ObservedVersion> contenders, Func<string, double>? weight = null)
     {
         lock (_lock)
         {
+            double Weight(ObservedVersion v) => weight == null ? v.Sources.Count : v.Sources.Sum(s => Math.Max(0, weight(s)));
             var ordered = contenders
-                .OrderByDescending(v => v.LineageVerified)
-                .ThenByDescending(v => v.Sources.Count)
+                .Select(v => (Version: v, Weight: Weight(v)))
+                .OrderByDescending(x => x.Version.LineageVerified)
+                .ThenByDescending(x => x.Weight)
                 .ToList();
             if (ordered.Count == 0) return null;
+            if (!ordered[0].Version.LineageVerified && ordered[0].Weight <= 0) return null;
             if (ordered.Count > 1 &&
-                ordered[0].LineageVerified == ordered[1].LineageVerified &&
-                ordered[0].Sources.Count == ordered[1].Sources.Count)
+                ordered[0].Version.LineageVerified == ordered[1].Version.LineageVerified &&
+                Math.Abs(ordered[0].Weight - ordered[1].Weight) < 1e-9)
             {
                 return null; // a tie: nothing decided yet
             }
-            return ordered[0];
+            return ordered[0].Version;
         }
     }
 

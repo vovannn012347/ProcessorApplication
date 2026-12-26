@@ -285,8 +285,8 @@
 
                     if (lblTrustScore) {
                         lblTrustScore.textContent = `${data.trustScore} / 100`;
-                        lblTrustScore.className = data.trustScore >= 80 ? "lbl-trust-score ok-t" :
-                            data.trustScore >= 40 ? "lbl-trust-score warn-t" :
+                        lblTrustScore.className = data.trustScore >= 50 ? "lbl-trust-score ok-t" :
+                            data.trustScore >= 0 ? "lbl-trust-score warn-t" :
                                 "lbl-trust-score bad-t";
                     }
 

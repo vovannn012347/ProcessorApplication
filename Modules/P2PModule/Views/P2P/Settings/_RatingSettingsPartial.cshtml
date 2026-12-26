@@ -2,28 +2,48 @@
 
 <div class="grid">
     <div class="f">
-        <div><label for="Rating_HandshakeRepDelta">Handshake Rep Delta</label> <span class="tip" tabindex="0" data-tip="Reputation reward for a successful connection verification."></span></div>
-        <input type="number" id="Rating_HandshakeRepDelta" name="Rating.HandshakeRepDelta" value="@Model.Rating.HandshakeRepDelta" step="0.01" />
+        <div><label for="Rating_UncertaintyWeight">Uncertainty weight W</label> <span class="tip" tabindex="0" data-tip="Prior weight of uncertainty: b = r/(r+s+W). Larger = more evidence needed before a rating means much."></span></div>
+        <input type="number" id="Rating_UncertaintyWeight" name="Rating.UncertaintyWeight" value="@Model.Rating.UncertaintyWeight" step="0.1" />
     </div>
     <div class="f">
-        <div><label for="Rating_SenioritySmoothingCoefficient">Seniority Smoothing Coefficient</label> <span class="tip" tabindex="0" data-tip="Logarithmic damping applied to long-living nodes."></span></div>
-        <input type="number" id="Rating_SenioritySmoothingCoefficient" name="Rating.SenioritySmoothingCoefficient" value="@Model.Rating.SenioritySmoothingCoefficient" step="0.01" />
+        <div><label for="Rating_TrapdoorWeight">Trapdoor weight K</label> <span class="tip" tabindex="0" data-tip="Evidence against added by one cryptographic proof this node checked itself (forgery, equivocation, relayed signed request)."></span></div>
+        <input type="number" id="Rating_TrapdoorWeight" name="Rating.TrapdoorWeight" value="@Model.Rating.TrapdoorWeight" step="1" />
     </div>
     <div class="f">
-        <div><label for="Rating_MinimumTrustThreshold">Minimum Trust Threshold</label> <span class="tip" tabindex="0" data-tip="Peers falling below this score are blocked automatically."></span></div>
-        <input type="number" id="Rating_MinimumTrustThreshold" name="Rating.MinimumTrustThreshold" value="@Model.Rating.MinimumTrustThreshold" step="0.01" />
+        <div><label for="Rating_UnprovenAccusationWeight">Unproven accusation weight</label> <span class="tip" tabindex="0" data-tip="Evidence against a node per accusation we cannot check, times our belief in the accuser."></span></div>
+        <input type="number" id="Rating_UnprovenAccusationWeight" name="Rating.UnprovenAccusationWeight" value="@Model.Rating.UnprovenAccusationWeight" step="0.1" />
     </div>
     <div class="f">
-        <div><label for="Rating_PositiveTrustDecayRate">Trust Decay Rate</label> <span class="tip" tabindex="0" data-tip="How fast trust fades while a node is inactive."></span></div>
-        <input type="number" id="Rating_PositiveTrustDecayRate" name="Rating.PositiveTrustDecayRate" value="@Model.Rating.PositiveTrustDecayRate" step="0.01" />
+        <div><label for="Rating_AccuserStake">Accuser stake</label> <span class="tip" tabindex="0" data-tip="Evidence against the accuser per unproven accusation, times (0.5 + 0.5 × our uncertainty about it)."></span></div>
+        <input type="number" id="Rating_AccuserStake" name="Rating.AccuserStake" value="@Model.Rating.AccuserStake" step="0.1" />
     </div>
     <div class="f">
-        <div><label for="Rating_NegativeTrustIndulgenceRate">Trust Indulgence Rate</label> <span class="tip" tabindex="0" data-tip="How fast bad behaviour is forgotten."></span></div>
-        <input type="number" id="Rating_NegativeTrustIndulgenceRate" name="Rating.NegativeTrustIndulgenceRate" value="@Model.Rating.NegativeTrustIndulgenceRate" step="0.01" />
+        <div><label for="Rating_PositiveDecayPerDay">Evidence-for decay / day</label> <span class="tip" tabindex="0" data-tip="How fast good evidence fades (exponential, per day)."></span></div>
+        <input type="number" id="Rating_PositiveDecayPerDay" name="Rating.PositiveDecayPerDay" value="@Model.Rating.PositiveDecayPerDay" step="0.001" />
     </div>
     <div class="f">
-        <div><label for="Rating_ConsensusSelfTrust">Consensus Self-Trust Weight</label> <span class="tip" tabindex="0" data-tip="How much our own knowledge of a rating counts. 1.0 ignores other nodes' opinions entirely."></span></div>
-        <input type="number" id="Rating_ConsensusSelfTrust" name="Rating.ConsensusSelfTrust" value="@Model.Rating.ConsensusSelfTrust" step="0.01" min="0" max="1" />
+        <div><label for="Rating_NegativeDecayPerDay">Evidence-against decay / day</label> <span class="tip" tabindex="0" data-tip="How fast bad evidence fades (exponential, per day)."></span></div>
+        <input type="number" id="Rating_NegativeDecayPerDay" name="Rating.NegativeDecayPerDay" value="@Model.Rating.NegativeDecayPerDay" step="0.001" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_TrapdoorDecayPerDay">Trapdoor decay / day</label> <span class="tip" tabindex="0" data-tip="How fast proofs of cryptographic misbehaviour fade (keep very slow)."></span></div>
+        <input type="number" id="Rating_TrapdoorDecayPerDay" name="Rating.TrapdoorDecayPerDay" value="@Model.Rating.TrapdoorDecayPerDay" step="0.0001" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ReportMaxAgeDays">Report max age, days</label> <span class="tip" tabindex="0" data-tip="Other nodes' reports older than this are ignored."></span></div>
+        <input type="number" id="Rating_ReportMaxAgeDays" name="Rating.ReportMaxAgeDays" value="@Model.Rating.ReportMaxAgeDays" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_PositiveEvidenceCooldownMinutes">Handshake cooldown, min</label> <span class="tip" tabindex="0" data-tip="A passed handshake counts as evidence at most once per peer within this time."></span></div>
+        <input type="number" id="Rating_PositiveEvidenceCooldownMinutes" name="Rating.PositiveEvidenceCooldownMinutes" value="@Model.Rating.PositiveEvidenceCooldownMinutes" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_MinimumTrustThreshold">Minimum rating</label> <span class="tip" tabindex="0" data-tip="Nodes rated below this (−100…100) are not accepted. 0: a new node is accepted but has no weight."></span></div>
+        <input type="number" id="Rating_MinimumTrustThreshold" name="Rating.MinimumTrustThreshold" value="@Model.Rating.MinimumTrustThreshold" step="1" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ReportExchangeMinutes">Report exchange, min</label> <span class="tip" tabindex="0" data-tip="How often own evidence is exchanged with connected peers outside consensus (0 = never)."></span></div>
+        <input type="number" id="Rating_ReportExchangeMinutes" name="Rating.ReportExchangeMinutes" value="@Model.Rating.ReportExchangeMinutes" step="1" />
     </div>
     <div class="f">
         <div><label for="Rating_ConsensusOutOfTImeStartThreshold">Out-of-Time Trust Threshold</label> <span class="tip" tabindex="0" data-tip="Nodes below this rating are ignored for consensus requests made outside consensus time."></span></div>
@@ -32,5 +52,10 @@
     <div class="f">
         <div><label for="Rating_ConsensusOutOfTImePrice">Out-of-Time Trust Penalty</label> <span class="tip" tabindex="0" data-tip="Trust penalty applied for an out-of-time consensus request."></span></div>
         <input type="number" id="Rating_ConsensusOutOfTImePrice" name="Rating.ConsensusOutOfTImePrice" value="@Model.Rating.ConsensusOutOfTImePrice" step="0.01" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_KeepFullJournal">Keep full rating journal</label> <span class="tip" tabindex="0" data-tip="Keep every rating change for all days (test bench). Off: only today in detail, past days as snapshots."></span></div>
+        <input type="checkbox" id="Rating_KeepFullJournal" name="Rating.KeepFullJournal" value="true" @(Model.Rating.KeepFullJournal ? "checked" : "") />
+        <input type="hidden" name="Rating.KeepFullJournal" value="false" />
     </div>
 </div>

@@ -597,16 +597,14 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
 
             if (session.Confidence > 0)
             {
-                _ = _ratingService.ApplyLocalReputationUpdateAsync(session.PeerNodeId,
-                    baseAmount: _settingsRating.CurrentValue.HandshakeRepDelta * session.Confidence);
+                _ratingService.Record(session.PeerNodeId, TrustEvent.Handshake, "double-blind challenge passed (outgoing)", session.Confidence);
             }
         }
         else
         {
             session.Handshaked = false;
             _logger.LogWarning("[Challenge Engine] Audit checks failed. Proceeding silently to prevent error leakage profile.");
-            _ = _ratingService.ApplyLocalReputationUpdateAsync(session.PeerNodeId,
-                baseAmount: -_settingsRating.CurrentValue.HandshakeRepDelta);
+            _ratingService.Record(session.PeerNodeId, TrustEvent.ChallengeFailed, "double-blind challenge failed (outgoing)");
         }
         // 3 Blindly process response provided envelopes (Solve challenges)
         confirmation.EvaluationResults = ProcessEnvelopes(response.Envelopes);
@@ -679,7 +677,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             _logger.LogInformation("[Challenge Engine] Step 4: Handshake successfully handshaked on both sides.");
             if (session.Confidence > 0)
             {
-                _ = _ratingService.ApplyLocalReputationUpdateAsync(confirmation.NodeId, baseAmount: _settingsRating.CurrentValue.HandshakeRepDelta * session.Confidence);
+                _ratingService.Record(confirmation.NodeId, TrustEvent.Handshake, "double-blind challenge passed (incoming)", session.Confidence);
             }
 
             _todayRequestedDays.UnionWith(session.Request.RequestedDays);
@@ -689,7 +687,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
 
         session.Handshaked = false;
         _logger.LogWarning("[Challenge Engine] Handshake confirmation failed check. Proceeding silently to prevent error leakage profile.");
-        _ = _ratingService.ApplyLocalReputationUpdateAsync(confirmation.NodeId, baseAmount: -_settingsRating.CurrentValue.HandshakeRepDelta);
+        _ratingService.Record(confirmation.NodeId, TrustEvent.ChallengeFailed, "double-blind challenge failed (incoming)");
         return false;
     }
 

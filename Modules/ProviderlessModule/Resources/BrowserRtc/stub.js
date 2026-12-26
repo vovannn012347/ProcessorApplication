@@ -62,6 +62,10 @@
             panel.appendChild(el('p', '', pip.className === 'direct'
                 ? 'Direct, encrypted connection from this browser to the clinic node. Pages do not pass through the tunnel.'
                 : 'Reconnecting to the clinic node…'));
+            if (route && pip.className === 'direct') {
+                var r = el('p', ''); r.appendChild(el('b', '', 'Route: ')); r.appendChild(document.createTextNode(route));
+                panel.appendChild(r);
+            }
             if (canPlain) {
                 panel.appendChild(el('p', 'warn', cfg.fallbackUrl
                     ? 'Plain HTTP opens the clinic node\'s own address on this network. You may need to sign in again.'
@@ -81,11 +85,34 @@
         panel.appendChild(row);
     }
     function hidePanel() { panel.style.display = 'none'; }
+
     pip.addEventListener('click', function () {
         if (panel.style.display === 'block') return hidePanel();
         renderPanel(); panel.style.display = 'block';
-        if (plainMode) refreshQuota();
+        if (plainMode) refreshQuota(); else refreshRoute();
     });
+
+    // Which path the channel took, from the browser's own statistics (no internals page needed)
+    var route = '';
+    var KIND = { host: 'same network', srflx: 'through NAT (STUN)', prflx: 'through NAT', relay: 'relayed (TURN)' };
+    async function refreshRoute() {
+        if (!pc || !pc.getStats) return;
+        try {
+            var stats = await pc.getStats(), pairId = null, byId = {};
+            stats.forEach(function (s) {
+                byId[s.id] = s;
+                if (s.type === 'transport' && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId;
+            });
+            if (!pairId) stats.forEach(function (s) { if (s.type === 'candidate-pair' && s.state === 'succeeded' && (s.nominated || s.selected)) pairId = s.id; });
+            var pair = byId[pairId];
+            if (!pair) return;
+            var l = byId[pair.localCandidateId] || {}, rm = byId[pair.remoteCandidateId] || {};
+            route = 'this browser ' + (l.candidateType || '?') + ' ↔ node ' + (rm.candidateType || '?') +
+                ' (' + (KIND[l.candidateType] || '?') + ' / ' + (KIND[rm.candidateType] || '?') + ', ' + (l.protocol || '?') + ')' +
+                (pair.currentRoundTripTime ? ', ' + Math.round(pair.currentRoundTripTime * 1000) + ' ms' : '');
+            if (panel.style.display === 'block') renderPanel();
+        } catch (e) { }
+    }
 
     async function refreshQuota() {
         if (!LIMIT || !plainMode) return;
@@ -356,6 +383,7 @@
             try { send(frameOf(T.PING, 0, u32(Date.now() % 0xffffffff))); } catch (e) { }
         }, 15000);
         status('direct', 'direct');
+        route = ''; setTimeout(refreshRoute, 500);
         if (swReg && swReg.active) swReg.active.postMessage({ t: 'stub-ready' });
         var waiting = queue.splice(0);
         waiting.forEach(startRequest);

@@ -5,41 +5,53 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using P2PModule.Configuration;
+using P2PModule.Infrastructure;
 using P2PModule.Interfaces;
 using P2PModule.Services.Connection;
+using P2PModule.Services.Persistence;
 
 namespace P2PModule.Services.Rating;
 
 /// <summary>
-/// Trust reports outside the daily consensus: every ReportExchangeMinutes this node sends its OWN evidence about the
-/// nodes it knows to each handshaked neighbour and takes the neighbour's own evidence in return. Only direct
-/// neighbours, never passed on: what a neighbour tells is its own observation (one step), and how much it counts is
-/// decided by our trust in that neighbour (RatingService discounting).
+/// Trust reports outside the daily consensus. Every ReportExchangeMinutes this node signs a bundle of its OWN
+/// evidence and swaps bundles with each handshaked neighbour: each side says which bundles (origin, time) it holds,
+/// the other sends the newer ones it has, its own fresh bundle included. Bundles travel on unchanged (signed by their
+/// origin), so observations reach nodes far away and a node in a corner cannot be talked down by its few neighbours
+/// alone. How much a bundle counts is up to each receiver: its trust in the origin (own evidence, or a chain of signed
+/// bundles), discounted at every hop (RatingService).
 /// </summary>
 public class TrustReportExchangeService : BackgroundService
 {
-    public const string Command = "TrustReports";
+    public const string Command = "TrustBundles";
+    private const int MaxBundles = 500;
     private const int MaxItems = 1000;
 
     private readonly IRatingService _rating;
     private readonly IP2PRouterService _router;
     private readonly IPeerConnectionManager _connections;
+    private readonly IPeerTracker _peerTracker;
+    private readonly INodeIdentityService _identity;
     private readonly IOptionsMonitor<RatingSettings> _settings;
     private readonly ILogger<TrustReportExchangeService> _logger;
 
     public TrustReportExchangeService(IRatingService rating, IP2PRouterService router, IPeerConnectionManager connections,
-        IOptionsMonitor<RatingSettings> settings, ILogger<TrustReportExchangeService> logger)
+        IPeerTracker peerTracker, INodeIdentityService identity, IOptionsMonitor<RatingSettings> settings,
+        ILogger<TrustReportExchangeService> logger)
     {
         _rating = rating;
         _router = router;
         _connections = connections;
+        _peerTracker = peerTracker;
+        _identity = identity;
         _settings = settings;
         _logger = logger;
     }
 
     private sealed class Payload
     {
-        public List<TrustReportItem> Reports { get; set; } = new();
+        /// <summary>Origin -> CreatedUtc ticks of the bundle the sender holds.</summary>
+        public Dictionary<string, long> Have { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<TrustBundle> Bundles { get; set; } = new();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -72,43 +84,115 @@ public class TrustReportExchangeService : BackgroundService
             .ToList();
         if (neighbours.Count == 0) return;
 
-        var own = _rating.GetOwnReports();
+        _ownBundle = null;   // a fresh signature each round
         int taken = 0;
         foreach (var nodeId in neighbours)
         {
             if (ct.IsCancellationRequested) break;
-            var mine = new Payload { Reports = own.Where(r => !r.NodeId.Equals(nodeId, StringComparison.OrdinalIgnoreCase)).Take(MaxItems).ToList() };
-            var result = await _router.SendRequestAsync(nodeId, Command, JsonSerializer.Serialize(mine),
-                new RouteSettings { Timeout = TimeSpan.FromSeconds(20), CancellationToken = ct });
+            // We say what we hold and give our own bundle; the neighbour answers with what is newer on its side
+            var request = new Payload { Have = Digest() };
+            var own = OwnBundle();
+            if (own != null) request.Bundles.Add(own);
+            var result = await _router.SendRequestAsync(nodeId, Command, JsonSerializer.Serialize(request),
+                new RouteSettings { Timeout = TimeSpan.FromSeconds(30), CancellationToken = ct });
             if (!result.IsSuccess || string.IsNullOrEmpty(result.Payload)) continue;   // a timeout is not evidence
             taken += Take(nodeId, result.Payload);
         }
-        _logger.LogDebug("[Trust Reports] Exchanged own evidence with {Count} neighbour(s); {Taken} report(s) taken in.", neighbours.Count, taken);
+        _logger.LogDebug("[Trust Reports] Swapped bundles with {Count} neighbour(s); {Taken} new bundle(s) taken in.", neighbours.Count, taken);
     }
 
     private Task<string> HandleAsync(string senderNodeId, Models.Network.P2PPacketEnvelope frame, CancellationToken ct)
     {
-        Take(senderNodeId, frame.SerializedPayload);
-        var mine = new Payload
+        Payload? request = null;
+        try { request = JsonSerializer.Deserialize<Payload>(frame.SerializedPayload ?? string.Empty); } catch { }
+        if (request != null) Take(senderNodeId, request);
+
+        var answer = new Payload { Have = Digest() };
+        var theirs = request?.Have ?? new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var own = OwnBundle();
+        foreach (var b in (own == null ? _rating.GetBundles() : _rating.GetBundles().Append(own)))
         {
-            Reports = _rating.GetOwnReports().Where(r => !r.NodeId.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)).Take(MaxItems).ToList()
-        };
-        return Task.FromResult(JsonSerializer.Serialize(mine));
+            if (b.Origin.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (theirs.TryGetValue(b.Origin, out var ticks) && ticks >= b.CreatedUtc.Ticks) continue;
+            answer.Bundles.Add(b);
+            if (answer.Bundles.Count >= MaxBundles) break;
+        }
+        return Task.FromResult(JsonSerializer.Serialize(answer));
     }
 
-    private int Take(string reporterId, string? json)
+    private Dictionary<string, long> Digest()
     {
-        if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(reporterId)) return 0;
+        var have = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in _rating.GetBundles()) have[b.Origin] = b.CreatedUtc.Ticks;
+        return have;
+    }
+
+    private int Take(string fromNodeId, string json)
+    {
         Payload? payload = null;
         try { payload = JsonSerializer.Deserialize<Payload>(json); } catch { }
-        if (payload?.Reports == null) return 0;
-        int n = 0;
-        foreach (var r in payload.Reports.Take(MaxItems))
+        return payload == null ? 0 : Take(fromNodeId, payload);
+    }
+
+    private int Take(string fromNodeId, Payload payload)
+    {
+        int n = 0, bad = 0;
+        foreach (var bundle in (payload.Bundles ?? new List<TrustBundle>()).Take(MaxBundles))
         {
-            if (string.IsNullOrEmpty(r?.NodeId)) continue;
-            _rating.RecordReport(reporterId, r.NodeId, r.For, r.Against, r.Trap, "exchange");
-            n++;
+            if (bundle?.Items == null || bundle.Items.Count > MaxItems) continue;
+            var check = Verify(bundle);
+            if (check == Check.Bad) { bad++; continue; }
+            if (check == Check.Unknown) continue;   // origin's key not known (yet): neither used nor passed on
+            if (_rating.AcceptBundle(bundle)) n++;
+        }
+        if (bad > 0)
+        {
+            // Only a bundle whose origin's key we know and whose signature fails is evidence of tampering by the
+            // one who passed it on; bundles of origins we cannot check yet are just skipped
+            _logger.LogWarning("[Trust Reports] {From} passed on {Bad} bundle(s) whose signature fails.", fromNodeId, bad);
+            _rating.Record(fromNodeId, TrustEvent.Misbehaviour, $"passed on {bad} trust bundle(s) with a failing signature");
         }
         return n;
+    }
+
+    private enum Check { Valid, Unknown, Bad }
+
+    /// <summary>
+    /// The bundle's key must be the origin's current verify key as we know it, and the signature must hold.
+    /// Bad only when we know the key and the signature fails (evidence against whoever passed it on). A bundle from
+    /// an origin whose key we do not know, or that has rotated its key since, cannot be checked: Unknown.
+    /// </summary>
+    private Check Verify(TrustBundle bundle)
+    {
+        if (string.IsNullOrEmpty(bundle.Origin) || bundle.VerifyKey == null || bundle.VerifyKey.Length == 0 ||
+            bundle.Signature == null || bundle.Signature.Length == 0) return Check.Unknown;
+        var known = _peerTracker.GetPeer(bundle.Origin)?.Identity?.PublicVerifyKey;
+        if (known == null || known.Length == 0 || !known.AsSpan().SequenceEqual(bundle.VerifyKey)) return Check.Unknown;
+        try { return P2PCrypto.TestSignature(bundle.ContentHash(), bundle.VerifyKey, bundle.Signature) ? Check.Valid : Check.Bad; }
+        catch { return Check.Bad; }
+    }
+
+    private TrustBundle? _ownBundle;
+    private TrustBundle? OwnBundle()
+    {
+        if (_ownBundle != null && DateTime.UtcNow - _ownBundle.CreatedUtc < TimeSpan.FromMinutes(1)) return _ownBundle;
+        try
+        {
+            var keys = _identity.GetDayKeys();
+            var bundle = new TrustBundle
+            {
+                Origin = _identity.NodeId,
+                CreatedUtc = DateTime.UtcNow,
+                VerifyKey = keys.PublicVerifyKey,
+                Items = _rating.GetOwnReports().Take(MaxItems).ToList(),
+            };
+            bundle.Signature = P2PCrypto.SignData(bundle.ContentHash(), keys.PrivateSignatureKey);
+            return _ownBundle = bundle;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "[Trust Reports] Could not sign our own bundle.");
+            return null;
+        }
     }
 }

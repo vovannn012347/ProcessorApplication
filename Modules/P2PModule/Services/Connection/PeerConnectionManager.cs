@@ -1654,6 +1654,9 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
         // A kept link key counts only right after a signed resume we accepted (the key alone travels in clear text)
         bool isHandshakeValid = _challengeService.IsRecentlyHandshaked(senderNodeId) || ConsumeResumeApproval(senderNodeId, handshakeId);
         if (!isHandshakeValid) return null;
+        // Rating: refused below -10; between -10 and 0 (probation) the handshake may pass, but the connection is
+        // taken only after a few attempts in a row (a persistent node gets in)
+        if (!_ratingService.AdmitInbound(senderNodeId)) return null;
 
         // Decide first, build the new connection after: a turned-away offer used to leave a stray connection
         // behind and wipe the reply channels of the connection we kept.

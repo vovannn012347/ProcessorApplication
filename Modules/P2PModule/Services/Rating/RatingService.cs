@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 
 using P2PModule.Configuration;
 using P2PModule.Models;
+using P2PModule.Interfaces;
 using P2PModule.Services.Persistence;
 
 namespace P2PModule.Services.Rating;
@@ -72,11 +73,23 @@ public interface IRatingService
     /// <summary>Rating -100..100 with administrative overrides applied (if asked).</summary>
     double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true);
 
-    /// <summary>Whether the node is accepted: rating not below MinimumTrustThreshold (0), whitelist/blacklist applied.</summary>
+    /// <summary>Whether links to the node may stay: rating not below MinimumTrustThreshold (-10), whitelist/blacklist applied.</summary>
     bool IsConnectivityValid(string nodeId, bool applyOverrides = true);
 
-    /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0 (0 for unknown / distrusted nodes).</summary>
+    /// <summary>
+    /// An incoming connection attempt: refused below MinimumTrustThreshold; on probation (below ProbationThreshold)
+    /// taken only on the ProbationAttempts-th attempt within ProbationWindowMinutes; accepted otherwise.
+    /// </summary>
+    bool AdmitInbound(string nodeId);
+
+    /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0; 0 for unknown nodes and nodes on probation.</summary>
     double GetConsensusWeight(string nodeId);
+
+    /// <summary>Takes in a verified signed bundle (newer than the one held for its origin) and records its items as reports.</summary>
+    bool AcceptBundle(TrustBundle bundle);
+
+    /// <summary>Bundles held (newest per origin, not too old), for passing on.</summary>
+    List<TrustBundle> GetBundles();
 
     int GetNodeHistoricalSeniority(string nodeId);
     void PruneHistory(string nodeId);
@@ -101,23 +114,40 @@ public class RatingService : IRatingService
     private readonly ILogger<RatingService> _logger;
     private readonly RatingJournal _journal;
     private readonly ConcurrentDictionary<string, DateTime> _lastPositive = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<DateTime>> _inboundAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, TrustBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly INodeIdentityService? _identity;
+    private readonly object _chainLock = new();
+    private Dictionary<string, (TrustOpinion Trust, HashSet<string> Path)>? _chain;
+    private DateTime _chainAt;
+    private bool _bundlesLoaded;
 
     public RatingService(
         ILogger<RatingService> logger,
         IOptionsMonitor<RatingSettings> settings,
         IPeerTracker peerTracker,
         IPeerRatingOverrideService overrideService,
-        IOptionsMonitor<P2PSettings> p2p)
+        IOptionsMonitor<P2PSettings> p2p,
+        INodeIdentityService? identity = null)
     {
         _logger = logger;
         _settings = settings;
         _peerTracker = peerTracker;
         _overrideService = overrideService;
         _p2p = p2p;
+        _identity = identity;
         _journal = new RatingJournal(() => _p2p.CurrentValue.DataStoragePath, () => _settings.CurrentValue.KeepFullJournal, logger);
     }
 
-    private string SelfId => _p2p.CurrentValue.EnforcedNodeIdentifier ?? string.Empty;
+    private string SelfId
+    {
+        get
+        {
+            string? id = null;
+            try { id = _identity?.NodeId; } catch { }
+            return !string.IsNullOrEmpty(id) ? id : _p2p.CurrentValue.EnforcedNodeIdentifier ?? string.Empty;
+        }
+    }
     private double W => Math.Max(0.01, _settings.CurrentValue.UncertaintyWeight);
 
     // ---------------------------------------------------------------- evidence
@@ -298,12 +328,155 @@ public class RatingService : IRatingService
         return effective >= _settings.CurrentValue.MinimumTrustThreshold;
     }
 
+    public bool AdmitInbound(string nodeId)
+    {
+        if (string.IsNullOrEmpty(nodeId)) return false;
+        var cfg = _settings.CurrentValue;
+        double rating = GetEffectiveTrustScore(nodeId, applyOverrides: true);
+        if (rating < cfg.MinimumTrustThreshold)
+        {
+            _logger.LogInformation("[Rating] Incoming connection from {NodeId} refused: rating {Rating:F1} below {Min}.", nodeId, rating, cfg.MinimumTrustThreshold);
+            return false;
+        }
+        if (rating >= cfg.ProbationThreshold) return true;
+
+        // Probation: a node that keeps coming back to us gets in, one that tries once does not
+        var now = DateTime.UtcNow;
+        var window = TimeSpan.FromMinutes(Math.Max(0.1, cfg.ProbationWindowMinutes));
+        var attempts = _inboundAttempts.GetOrAdd(nodeId, _ => new List<DateTime>());
+        int count;
+        lock (attempts)
+        {
+            attempts.RemoveAll(t => now - t > window);
+            attempts.Add(now);
+            count = attempts.Count;
+            if (count >= Math.Max(1, cfg.ProbationAttempts)) attempts.Clear();
+        }
+        bool admitted = count >= Math.Max(1, cfg.ProbationAttempts);
+        _logger.LogInformation("[Rating] Incoming connection from {NodeId} on probation (rating {Rating:F1}): attempt {Count} of {Need}{Result}.",
+            nodeId, rating, count, cfg.ProbationAttempts, admitted ? ", let in" : ", not yet");
+        return admitted;
+    }
+
     public double GetConsensusWeight(string nodeId)
     {
         if (IsSelf(nodeId)) return 1.0;
-        double rating = _overrideService.OverridenScore(nodeId, GetOpinion(nodeId).Rating);
-        if (rating < _settings.CurrentValue.MinimumTrustThreshold) return 0.0;
-        return Math.Max(0.0, GetOpinion(nodeId).Belief);
+        var opinion = GetOpinion(nodeId);
+        double rating = _overrideService.OverridenScore(nodeId, opinion.Rating);
+        if (rating < _settings.CurrentValue.ProbationThreshold) return 0.0;
+        return Math.Max(0.0, opinion.Belief);
+    }
+
+    // ---------------------------------------------------------------- signed bundles, trust chains
+
+    public bool AcceptBundle(TrustBundle bundle)
+    {
+        if (bundle == null || string.IsNullOrEmpty(bundle.Origin) || IsSelf(bundle.Origin)) return false;
+        LoadBundles();
+        var cfg = _settings.CurrentValue;
+        if ((DateTime.UtcNow - bundle.CreatedUtc).TotalDays > Math.Max(0.1, cfg.ReportMaxAgeDays)) return false;
+        if (bundle.CreatedUtc > DateTime.UtcNow.AddMinutes(10)) return false;   // from the future: refused
+        if (_bundles.TryGetValue(bundle.Origin, out var held) && held.CreatedUtc >= bundle.CreatedUtc) return false;
+        _bundles[bundle.Origin] = bundle;
+        foreach (var item in bundle.Items)
+        {
+            if (string.IsNullOrEmpty(item?.NodeId)) continue;
+            RecordReport(bundle.Origin, item.NodeId, item.For, item.Against, item.Trap, "bundle");
+        }
+        lock (_chainLock) _chain = null;
+        SaveBundles();
+        return true;
+    }
+
+    public List<TrustBundle> GetBundles()
+    {
+        LoadBundles();
+        double maxAge = Math.Max(0.1, _settings.CurrentValue.ReportMaxAgeDays);
+        var now = DateTime.UtcNow;
+        foreach (var old in _bundles.Where(kv => (now - kv.Value.CreatedUtc).TotalDays > maxAge).Select(kv => kv.Key).ToList())
+            _bundles.TryRemove(old, out _);
+        return _bundles.Values.ToList();
+    }
+
+    /// <summary>
+    /// Trust in nodes we have no evidence of our own on, along chains of signed bundles: from our own opinion of B,
+    /// through B's bundle item about C (ω_A:C = ω_A:B ⊗ ω_B:C), and so on, at most TrustChainMaxHops hops; the best
+    /// chain (highest belief) per node, with the nodes it passes through. Cached for 30 s.
+    /// </summary>
+    private Dictionary<string, (TrustOpinion Trust, HashSet<string> Path)> ChainTrust()
+    {
+        lock (_chainLock)
+        {
+            if (_chain != null && DateTime.UtcNow - _chainAt < TimeSpan.FromSeconds(30)) return _chain;
+        }
+        LoadBundles();
+        var now = DateTime.UtcNow;
+        var best = new Dictionary<string, (TrustOpinion Trust, HashSet<string> Path)>(StringComparer.OrdinalIgnoreCase);
+        var frontier = new List<string>();
+        foreach (var peer in _peerTracker.GetLastSeenNodes(PeerTracker.DefaultNodeComparer))
+        {
+            string? id = peer?.Identity?.NodeId;
+            if (string.IsNullOrEmpty(id) || IsSelf(id)) continue;
+            var st = _peerTracker.GetPeerIndex(id);
+            if (st == null) continue;
+            var own = OwnOpinionLocked(st, now);
+            if (own.For + own.Against <= 0 || own.Belief <= 0) continue;
+            best[id] = (own, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { id });
+            frontier.Add(id);
+        }
+        int hops = Math.Max(1, _settings.CurrentValue.TrustChainMaxHops);
+        for (int hop = 1; hop < hops && frontier.Count > 0; hop++)
+        {
+            var next = new List<string>();
+            foreach (var via in frontier)
+            {
+                if (!_bundles.TryGetValue(via, out var bundle)) continue;
+                var viaTrust = best[via];
+                foreach (var item in bundle.Items)
+                {
+                    if (string.IsNullOrEmpty(item?.NodeId) || IsSelf(item.NodeId) || viaTrust.Path.Contains(item.NodeId)) continue;
+                    var said = Opinion(item.For, item.Against + item.Trap);
+                    var (r2, s2) = Discount(viaTrust.Trust, said.For, said.Against);
+                    var chained = Opinion(r2, s2);
+                    if (chained.Belief <= 0) continue;
+                    if (best.TryGetValue(item.NodeId, out var have) && have.Trust.Belief >= chained.Belief) continue;
+                    best[item.NodeId] = (chained, new HashSet<string>(viaTrust.Path, StringComparer.OrdinalIgnoreCase) { item.NodeId });
+                    next.Add(item.NodeId);
+                }
+            }
+            frontier = next;
+        }
+        lock (_chainLock)
+        {
+            _chain = best;
+            _chainAt = DateTime.UtcNow;
+        }
+        return best;
+    }
+
+    private string BundleFile => Path.Combine(_p2p.CurrentValue.DataStoragePath ?? "./Module_Data/P2P", "rating_journal", "bundles.json");
+
+    private void LoadBundles()
+    {
+        if (_bundlesLoaded) return;
+        _bundlesLoaded = true;
+        try
+        {
+            if (!File.Exists(BundleFile)) return;
+            var list = System.Text.Json.JsonSerializer.Deserialize<List<TrustBundle>>(File.ReadAllText(BundleFile));
+            foreach (var b in list ?? new List<TrustBundle>()) if (!string.IsNullOrEmpty(b.Origin)) _bundles[b.Origin] = b;
+        }
+        catch (Exception ex) { _logger.LogDebug(ex, "[Rating] Could not read held bundles."); }
+    }
+
+    private void SaveBundles()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(BundleFile)!);
+            File.WriteAllText(BundleFile, System.Text.Json.JsonSerializer.Serialize(_bundles.Values.ToList()));
+        }
+        catch (Exception ex) { _logger.LogDebug(ex, "[Rating] Could not save held bundles."); }
     }
 
     public int GetNodeHistoricalSeniority(string nodeId)
@@ -336,11 +509,18 @@ public class RatingService : IRatingService
                 double ss = rep.Against * Math.Exp(-Math.Max(0, cfg.NegativeDecayPerDay) * Math.Max(0, ageDays));
                 if (rr + ss <= 0) continue;
 
-                // Our trust in the reporter: own evidence only (one step, no recursion through others' reports).
-                // Read without its lock (plain numbers): taking a second lock here could deadlock with the reverse case.
+                // Our trust in the reporter: our own evidence on it if we have any; otherwise the best chain of
+                // signed bundles leading to it, as long as that chain does not pass through the node being rated
+                // (it must not vouch for the ones who report on it). Read without the reporter's lock (plain numbers):
+                // taking a second lock here could deadlock with the reverse case.
                 var rst = _peerTracker.GetPeerIndex(reporter);
-                if (rst == null || ReferenceEquals(rst, st)) continue;
-                var trustInReporter = OwnOpinionLocked(rst, now);
+                if (ReferenceEquals(rst, st)) continue;
+                TrustOpinion trustInReporter = rst == null ? default : OwnOpinionLocked(rst, now);
+                if (rst == null || trustInReporter.For + trustInReporter.Against <= 0)
+                {
+                    if (!ChainTrust().TryGetValue(reporter, out var chain) || chain.Path.Contains(nodeId)) continue;
+                    trustInReporter = chain.Trust;
+                }
                 if (trustInReporter.Belief <= 0) continue;
 
                 var (dr, ds) = Discount(trustInReporter, rr, ss);

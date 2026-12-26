@@ -111,8 +111,21 @@ public class RatingSettings
     public double ReportMaxAgeDays { get; set; } = 30;
     /// <summary>A passed handshake counts as evidence at most once per peer within this many minutes.</summary>
     public double PositiveEvidenceCooldownMinutes { get; set; } = 60;
-    /// <summary>A node whose rating (-100..100) is below this is not accepted. 0 = a new node is accepted, without weight.</summary>
-    public double MinimumTrustThreshold { get; set; } = 0;
+    /// <summary>Below this rating (-100..100) a node is refused outright, and existing links to it are closed.</summary>
+    public double MinimumTrustThreshold { get; set; } = -10;
+    /// <summary>
+    /// Between MinimumTrustThreshold and this, a node is on probation: no weight in consensus, and its incoming
+    /// connection is taken only after ProbationAttempts attempts within ProbationWindowMinutes (a persistent node gets in).
+    /// At or above it (0: a new node) it is accepted at once.
+    /// </summary>
+    public double ProbationThreshold { get; set; } = 0;
+    public int ProbationAttempts { get; set; } = 3;
+    public double ProbationWindowMinutes { get; set; } = 30;
+    /// <summary>
+    /// Trust in a reporter we have no evidence of our own on is derived along chains of signed reports
+    /// (A trusts B, B's report on C, ...), discounted at every hop; at most this many hops.
+    /// </summary>
+    public int TrustChainMaxHops { get; set; } = 3;
     /// <summary>How often own evidence is exchanged with connected peers outside consensus (minutes, 0 = never).</summary>
     public double ReportExchangeMinutes { get; set; } = 10;
     /// <summary>Keep every change in the rating journal for all days (test bench). Otherwise only today in detail.</summary>

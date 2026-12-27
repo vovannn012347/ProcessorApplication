@@ -21,18 +21,31 @@ public class AclList
     public List<AclRule> Rules { get; set; } = new();
 }
 
-/// <summary>One line of a list: all conditions must match; then the action decides.</summary>
+/// <summary>
+/// One line of a list: when all conditions match, the rule says per interaction what to do: allow, deny, pass (leave it
+/// to the next rule), and for connect also probation. For a given interaction the first matching rule that does not
+/// pass decides.
+/// </summary>
 public class AclRule
 {
+    public const string Allow = "allow", Deny = "deny", Pass = "pass", Probation = "probation";
+    public static readonly string[] InteractionNames = { "connect", "keeplink", "vote", "relay", "work" };
+
     public int Seq { get; set; }
     public bool Enabled { get; set; } = true;
     public string Comment { get; set; } = string.Empty;
     public List<AclCondition> Match { get; set; } = new();
-    /// <summary>permit, deny, probation (or an action a plugin provides).</summary>
-    public string Action { get; set; } = "permit";
+    /// <summary>connect / keeplink / vote / relay / work → allow, deny, pass (missing = pass); connect also probation.</summary>
+    public Dictionary<string, string> Interactions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Probation terms (connect = probation): attemptsPer10, minIntervalSeconds, resetMinutes, floor.</summary>
     public Dictionary<string, string> ActionArgs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>vote, work, relay.</summary>
-    public List<string> Rights { get; set; } = new();
+
+    // Format of 27.12 (one action + rights), read once and turned into Interactions
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Action { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? Rights { get; set; }
+
+    public static Dictionary<string, string> All(string value) =>
+        InteractionNames.ToDictionary(n => n, _ => value, StringComparer.OrdinalIgnoreCase);
 }
 
 public class AclCondition

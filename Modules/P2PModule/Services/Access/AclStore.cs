@@ -108,26 +108,30 @@ public class AclStore : IAclStore
     {
         TagWhitelist => new AclRule
         {
-            Comment = "Whitelist button: always in, full rights",
+            Comment = "Whitelist button: always in, everything allowed",
             Match = { Cond("tag", ("tags", TagWhitelist)) },
-            Action = "permit",
-            Rights = { "vote", "work", "relay" },
+            Interactions = AclRule.All(AclRule.Allow),
         },
         TagBlacklist => new AclRule
         {
             Comment = "Blacklist button: refused, links closed",
             Match = { Cond("tag", ("tags", TagBlacklist)) },
-            Action = "deny",
+            Interactions = AclRule.All(AclRule.Deny),
         },
         TagSuspicious => new AclRule
         {
             Comment = "Suspicious button: probation at double price, no vote, no work",
             Match = { Cond("tag", ("tags", TagSuspicious)) },
-            Action = "probation",
+            Interactions = Probationary(),
             ActionArgs = new(StringComparer.OrdinalIgnoreCase) { ["attemptsPer10"] = "10", ["floor"] = "10" },
-            Rights = { "relay" },
         },
         _ => null,
+    };
+
+    /// <summary>Connect on probation; once in, the link stays and its bundles are passed on; no vote, no work.</summary>
+    internal static Dictionary<string, string> Probationary() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["connect"] = AclRule.Probation, ["keeplink"] = AclRule.Allow, ["vote"] = AclRule.Deny, ["relay"] = AclRule.Allow, ["work"] = AclRule.Deny,
     };
 
     private static AclCondition Cond(string kind, params (string Key, string Value)[] args)
@@ -152,6 +156,7 @@ public class AclStore : IAclStore
         }
 
         bool fresh = doc == null;
+        bool oldFormat = doc != null && doc.Lists.Any(l => l.Rules != null && l.Rules.Any(r => r.Action != null));
         doc ??= new AclDocument();
         if (fresh)
         {
@@ -161,15 +166,15 @@ public class AclStore : IAclStore
                 Name = "Default (by rating)",
                 Rules =
                 {
-                    new AclRule { Seq = 10, Comment = "Known or new nodes at 0 or above: in, full rights", Match = { Cond("rating", ("min", "0")) }, Action = "permit", Rights = { "vote", "work", "relay" } },
-                    new AclRule { Seq = 20, Comment = "Below 0: probation (time investment to connect), relay only", Match = { Cond("any") }, Action = "probation", Rights = { "relay" } },
+                    new AclRule { Seq = 10, Comment = "Known or new nodes at 0 or above: everything allowed", Match = { Cond("rating", ("min", "0")) }, Interactions = AclRule.All(AclRule.Allow) },
+                    new AclRule { Seq = 20, Comment = "Below 0: probation (time investment to connect), no vote, no work", Match = { Cond("any") }, Interactions = Probationary() },
                 },
             });
         }
         Normalize(doc);
         _doc = doc;
         if (!doc.OverridesMigrated) MigrateOldOverrides(doc);
-        if (fresh || !File.Exists(AclFile)) Write(AclFile, doc);
+        if (fresh || oldFormat || !File.Exists(AclFile)) Write(AclFile, doc);
         return doc;
     }
 
@@ -209,12 +214,46 @@ public class AclStore : IAclStore
             foreach (var r in list.Rules)
             {
                 r.Match ??= new List<AclCondition>();
-                r.Rights ??= new List<string>();
-                r.ActionArgs ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                r.Action = string.IsNullOrWhiteSpace(r.Action) ? "permit" : r.Action.Trim().ToLowerInvariant();
+                r.ActionArgs = new Dictionary<string, string>(r.ActionArgs ?? new(), StringComparer.OrdinalIgnoreCase);
+                r.Interactions = (r.Interactions ?? new()).GroupBy(kv => kv.Key.Trim().ToLowerInvariant())
+                    .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase);
+                if (r.Action != null) MigrateActionRights(r);
+                foreach (var key in r.Interactions.Keys.ToList())
+                {
+                    string v = (r.Interactions[key] ?? string.Empty).Trim().ToLowerInvariant();
+                    if (v == AclRule.Pass || v.Length == 0) r.Interactions.Remove(key); else r.Interactions[key] = v;
+                }
             }
             list.Rules = list.Rules.OrderBy(r => r.Seq).ToList();
         }
+    }
+
+    /// <summary>One action + rights (format of 27.12) → per-interaction values.</summary>
+    private static void MigrateActionRights(AclRule r)
+    {
+        var rights = new HashSet<string>(r.Rights ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        string action = r.Action!.Trim().ToLowerInvariant();
+        string Right(string name) => rights.Contains(name) ? AclRule.Allow : AclRule.Deny;
+        if (r.Interactions.Count == 0)
+        {
+            r.Interactions = action switch
+            {
+                "deny" => AclRule.All(AclRule.Deny),
+                "probation" => new(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["connect"] = AclRule.Probation, ["keeplink"] = AclRule.Allow, ["vote"] = AclRule.Deny,
+                    ["relay"] = Right("relay"), ["work"] = Right("work"),
+                },
+                "permit" => new(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["connect"] = AclRule.Allow, ["keeplink"] = AclRule.Allow,
+                    ["vote"] = Right("vote"), ["relay"] = Right("relay"), ["work"] = Right("work"),
+                },
+                _ => new(StringComparer.OrdinalIgnoreCase) { ["connect"] = action },   // a plugin action: kept, the rule is skipped while it is missing
+            };
+        }
+        r.Action = null;
+        r.Rights = null;
     }
 
     // ---------------------------------------------------------------- tags

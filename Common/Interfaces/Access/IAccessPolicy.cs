@@ -42,18 +42,12 @@ public sealed record ProbationTerms(double AttemptsPer10, double MinIntervalSeco
 public sealed record AccessDecision(AccessAction Action, AccessRights Rights, ProbationTerms? Probation, string? RuleRef, string Reason)
 {
     /// <summary>
-    /// Whether the purpose is allowed. Connect: not denied (probation is settled by the caller counting attempts).
-    /// KeepLink: not denied (a node let in on probation keeps its link). Vote and Work: permitted with that right.
-    /// Relay: not denied, with the relay right.
+    /// Whether the purpose the decision was made for is allowed. Connect: not denied (probation is settled by the
+    /// caller counting attempts). Every other interaction: permitted.
     /// </summary>
-    public bool Allows(AccessPurpose purpose) => purpose switch
-    {
-        AccessPurpose.Connect or AccessPurpose.KeepLink => Action != AccessAction.Deny,
-        AccessPurpose.Vote => Action == AccessAction.Permit && Rights.HasFlag(AccessRights.Vote),
-        AccessPurpose.Work => Action == AccessAction.Permit && Rights.HasFlag(AccessRights.Work),
-        AccessPurpose.Relay => Action != AccessAction.Deny && Rights.HasFlag(AccessRights.Relay),
-        _ => false,
-    };
+    public bool Allows(AccessPurpose purpose) => purpose == AccessPurpose.Connect
+        ? Action != AccessAction.Deny
+        : Action == AccessAction.Permit;
 }
 
 /// <summary>

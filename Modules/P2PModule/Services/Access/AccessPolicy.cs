@@ -33,7 +33,7 @@ public interface IAclEvaluator : IAccessPolicy
 /// </summary>
 public class AccessPolicy : IAclEvaluator
 {
-    private static readonly string[] KnownActions = { "permit", "deny", "probation" };
+    private static readonly string[] KnownActions = { AclRule.Allow, AclRule.Deny, AclRule.Pass, AclRule.Probation };
 
     private readonly IAclStore _store;
     private readonly Lazy<IRatingService> _rating;
@@ -86,6 +86,7 @@ public class AccessPolicy : IAclEvaluator
         var facts = Facts(nodeId, purpose, direction);
         if (IsSelf(nodeId))
             return (new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "this node"), facts);
+        // Unknown actions of a plugin are kept in the file; a rule using one is skipped for that interaction
 
         var doc = _doc ??= _store.GetDocument();
         foreach (var list in doc.Lists)
@@ -100,13 +101,20 @@ public class AccessPolicy : IAclEvaluator
                     trace?.Add(new AclTraceStep(list.Name, rule.Seq, why));
                     continue;
                 }
-                var decision = ToDecision(list, rule, facts);
-                if (decision == null)
+                // Keys are stored in lower case (connect, keeplink, vote, relay, work)
+                string value = rule.Interactions != null && rule.Interactions.TryGetValue(purpose.ToString().ToLowerInvariant(), out var v) ? v : AclRule.Pass;
+                if (value == AclRule.Pass)
                 {
-                    trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"skipped: action '{rule.Action}' is not provided"));
+                    trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"matched, but passes {purpose} to the next rule"));
                     continue;
                 }
-                trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"matched: {rule.Action}"));
+                var decision = ToDecision(list, rule, purpose, value);
+                if (decision == null)
+                {
+                    trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"skipped: '{value}' is not a known value for {purpose}"));
+                    continue;
+                }
+                trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"matched: {value}"));
                 if (trace == null) Hit(decision.RuleRef!);
                 return (decision, facts);
             }
@@ -135,22 +143,25 @@ public class AccessPolicy : IAclEvaluator
         return (true, "match");
     }
 
-    private AccessDecision? ToDecision(AclList list, AclRule rule, NodeFacts facts)
+    private AccessDecision? ToDecision(AclList list, AclRule rule, AccessPurpose purpose, string value)
     {
-        var rights = AccessRights.None;
-        foreach (var r in rule.Rights)
-        {
-            if (Enum.TryParse<AccessRights>(r, true, out var flag)) rights |= flag;
-        }
         string reference = $"{list.Id}#{rule.Seq}";
         string reason = $"{list.Name} #{rule.Seq}" + (string.IsNullOrWhiteSpace(rule.Comment) ? string.Empty : $": {rule.Comment}");
-        switch (rule.Action)
+        var right = purpose switch
         {
-            case "permit": return new AccessDecision(AccessAction.Permit, rights, null, reference, reason);
-            case "deny": return new AccessDecision(AccessAction.Deny, AccessRights.None, null, reference, reason);
-            case "probation": return new AccessDecision(AccessAction.Probation, rights & ~AccessRights.Vote, Terms(rule.ActionArgs), reference, reason);
-            default: return null;
-        }
+            AccessPurpose.Vote => AccessRights.Vote,
+            AccessPurpose.Work => AccessRights.Work,
+            AccessPurpose.Relay => AccessRights.Relay,
+            _ => AccessRights.None,
+        };
+        return value switch
+        {
+            AclRule.Allow => new AccessDecision(AccessAction.Permit, right, null, reference, reason),
+            AclRule.Deny => new AccessDecision(AccessAction.Deny, AccessRights.None, null, reference, reason),
+            AclRule.Probation when purpose == AccessPurpose.Connect =>
+                new AccessDecision(AccessAction.Probation, AccessRights.None, Terms(rule.ActionArgs), reference, reason),
+            _ => null,   // unknown value (or probation for something other than connect): the rule is skipped for it
+        };
     }
 
     private ProbationTerms Terms(IReadOnlyDictionary<string, string>? args)
@@ -170,11 +181,18 @@ public class AccessPolicy : IAclEvaluator
             (int)Num("floor", 0));
     }
 
+    /// <summary>No rule decided: the same as the shipped default list.</summary>
     private AccessDecision BuiltIn(NodeFacts facts)
     {
         if (facts.Rating >= _settings.CurrentValue.ProbationThreshold)
             return new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "built-in: rating at or above the probation line");
-        return new AccessDecision(AccessAction.Probation, AccessRights.Relay, Terms(null), null, "built-in: rating below the probation line");
+        string reason = "built-in: rating below the probation line";
+        return facts.Purpose switch
+        {
+            AccessPurpose.Connect => new AccessDecision(AccessAction.Probation, AccessRights.None, Terms(null), null, reason),
+            AccessPurpose.KeepLink or AccessPurpose.Relay => new AccessDecision(AccessAction.Permit, AccessRights.Relay, null, null, reason),
+            _ => new AccessDecision(AccessAction.Deny, AccessRights.None, null, null, reason),
+        };
     }
 
     private NodeFacts Facts(string nodeId, AccessPurpose purpose, AccessDirection direction)

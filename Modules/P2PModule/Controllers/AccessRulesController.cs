@@ -53,8 +53,15 @@ public class AccessRulesController : Controller
                 displayName = c.DisplayName,
                 args = c.Args.Select(a => new { name = a.Name, label = a.Label, type = a.Type, placeholder = a.Placeholder, choices = a.Choices }),
             }),
-            actions = _evaluator.Actions,
-            rights = new[] { "vote", "work", "relay" },
+            values = _evaluator.Actions,
+            interactions = new[]
+            {
+                new { key = "connect", label = "Connect", help = "It opens a connection to us (probation possible)" },
+                new { key = "keeplink", label = "Keep link", help = "An existing link stays; we may dial it for our work" },
+                new { key = "vote", label = "Vote", help = "Its say in consensus decisions" },
+                new { key = "relay", label = "Relay", help = "We pass its trust bundles and gossip on" },
+                new { key = "work", label = "Work", help = "Jobs and files with us (file transfer, processing)" },
+            },
             tags,
             probationDefaults = new { attemptsPer10 = cfg.ProbationAttemptsPer10, minIntervalSeconds = cfg.ProbationMinIntervalSeconds, resetMinutes = cfg.ProbationResetMinutes },
         });

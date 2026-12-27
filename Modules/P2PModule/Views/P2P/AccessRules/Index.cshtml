@@ -28,7 +28,7 @@
     </div>
 
     <div id="ar-tab-rules" class="ar-tab-content card is-hidden">
-        <h2>Rules <span class="tip" tabindex="0" data-tip="All conditions of a rule must match. A rule whose condition or action is not installed (a removed plugin) is skipped, never matched. Probation: the node has to come back a number of times (per 10 rating points below 0, at least 'floor'), spaced out, before it is let in."></span></h2>
+        <h2>Rules <span class="tip" tabindex="0" data-tip="All conditions of a rule must match. Then, per interaction: allow, deny, or pass (leave it to the next rule); for each interaction the first matching rule that does not pass decides. A rule whose condition is not installed (a removed plugin) is skipped. Probation (connect only): the node has to come back a number of times (per 10 rating points below 0, at least 'floor'), spaced out, before it is let in."></span></h2>
         <div class="body">
             <div class="actions">
                 <label for="arListPick">List</label>
@@ -37,7 +37,7 @@
                 <button type="button" id="arRenumber" class="btn" title="Number the rules 10, 20, 30… in their current order"><i class="fa-solid fa-arrow-down-1-9"></i> Renumber</button>
             </div>
             <table class="t">
-                <thead><tr><th>No.</th><th>On</th><th>When (all of)</th><th>Then</th><th>Rights</th><th>Comment</th><th>Hits</th><th></th></tr></thead>
+                <thead><tr><th>No.</th><th>On</th><th>When (all of)</th><th title="It opens a connection to us">Connect</th><th title="An existing link stays; we may dial it for our work">Keep link</th><th title="Its say in consensus decisions">Vote</th><th title="We pass its bundles and gossip on">Relay</th><th title="Jobs and files with us">Work</th><th>Comment</th><th>Hits</th><th></th></tr></thead>
                 <tbody id="arRules"></tbody>
             </table>
         </div>

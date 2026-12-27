@@ -335,10 +335,15 @@ public class RatingService : IRatingService
     {
         if (_policy != null) return _policy.Value.Decide(nodeId, purpose, direction);
         var cfg = _settings.CurrentValue;
-        return GetOpinion(nodeId).Rating >= cfg.ProbationThreshold
-            ? new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "built-in")
-            : new AccessDecision(AccessAction.Probation, AccessRights.Relay,
-                new ProbationTerms(cfg.ProbationAttemptsPer10, cfg.ProbationMinIntervalSeconds, cfg.ProbationResetMinutes), null, "built-in");
+        if (GetOpinion(nodeId).Rating >= cfg.ProbationThreshold)
+            return new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "built-in");
+        return purpose switch
+        {
+            AccessPurpose.Connect => new AccessDecision(AccessAction.Probation, AccessRights.None,
+                new ProbationTerms(cfg.ProbationAttemptsPer10, cfg.ProbationMinIntervalSeconds, cfg.ProbationResetMinutes), null, "built-in"),
+            AccessPurpose.KeepLink or AccessPurpose.Relay => new AccessDecision(AccessAction.Permit, AccessRights.Relay, null, null, "built-in"),
+            _ => new AccessDecision(AccessAction.Deny, AccessRights.None, null, null, "built-in"),
+        };
     }
 
     public bool IsConnectivityValid(string nodeId, bool applyOverrides = true) =>

@@ -1,6 +1,6 @@
 /**
  * Access rules editor: lists (reorder, rename, create, delete, on/off; admin list pinned first) and the rules of a
- * chosen list (conditions from the installed providers, action, rights, comment, hit counters). Saves the whole set.
+ * chosen list (conditions from the installed providers, allow / deny / pass per interaction, comment, hit counters). Saves the whole set.
  */
 (function () {
     const SCRIPT_ID = "p2p-access-rules";
@@ -12,7 +12,7 @@
 
     window.ModuleRegistry[SCRIPT_ID] = {
         root: null,
-        data: null,          // server data: document, hits, conditions, actions, rights, tags, probationDefaults
+        data: null,          // server data: document, hits, conditions, interactions, values, tags, probationDefaults
         doc: null,           // working copy of the lists
         listId: null,        // list shown in the Rules tab
         dirty: false,
@@ -142,8 +142,8 @@
             this.fillListPick();
             const tbody = this.root.querySelector('#arRules');
             const list = this.currentList();
-            if (!list) { tbody.innerHTML = '<tr><td colspan="8" class="aux">No list.</td></tr>'; return; }
-            if (list.rules.length === 0) { tbody.innerHTML = '<tr><td colspan="8" class="aux">No rules in this list yet.</td></tr>'; return; }
+            if (!list) { tbody.innerHTML = '<tr><td colspan="11" class="aux">No list.</td></tr>'; return; }
+            if (list.rules.length === 0) { tbody.innerHTML = '<tr><td colspan="11" class="aux">No rules in this list yet.</td></tr>'; return; }
             tbody.innerHTML = list.rules.map((r, i) => this.ruleRow(list, r, i)).join('');
             tbody.querySelectorAll('tr[data-i]').forEach(tr => this.bindRule(list, tr));
         },
@@ -151,7 +151,6 @@
         missing: function (rule) {
             const out = [];
             rule.match.forEach(c => { if (!this.data.conditionMap[c.kind]) out.push(`condition '${c.kind}'`); });
-            if (!(this.data.actions || []).includes(rule.action)) out.push(`action '${rule.action}'`);
             if (rule.match.length === 0) out.push('a condition (use "Any node" for a catch-all)');
             return out;
         },
@@ -160,27 +159,35 @@
             const missing = this.missing(r);
             const hit = (this.data.hits || {})[`${list.id}#${r.seq}`];
             const conds = r.match.map((c, ci) => this.conditionHtml(c, ci)).join('');
-            const actions = (this.data.actions || []).slice();
-            if (!actions.includes(r.action)) actions.push(r.action);
             const pd = this.data.probationDefaults || {};
             const a = r.actionArgs || {};
-            const probation = r.action === 'probation' ? `
-                <div class="aux">attempts / 10 pts <input type="number" class="ar-pa" data-k="attemptsPer10" value="${esc(a.attemptsPer10 ?? '')}" placeholder="${esc(pd.attemptsPer10)}" step="0.5" style="width:5em" /></div>
-                <div class="aux">min. gap, s <input type="number" class="ar-pa" data-k="minIntervalSeconds" value="${esc(a.minIntervalSeconds ?? '')}" placeholder="${esc(pd.minIntervalSeconds)}" style="width:5em" /></div>
-                <div class="aux">reset after, min <input type="number" class="ar-pa" data-k="resetMinutes" value="${esc(a.resetMinutes ?? '')}" placeholder="${esc(pd.resetMinutes)}" style="width:5em" /></div>
-                <div class="aux">at least (floor) <input type="number" class="ar-pa" data-k="floor" value="${esc(a.floor ?? '')}" placeholder="0" style="width:5em" /></div>` : '';
-            const rights = (this.data.rights || []).map(x => {
-                const disabled = r.action === 'deny' || (r.action === 'probation' && x === 'vote');
-                return `<label class="nowrap"><input type="checkbox" class="ar-right" data-r="${x}" ${r.rights.includes(x) ? 'checked' : ''} ${disabled ? 'disabled' : ''} /> ${x}</label>`;
-            }).join('<br/>');
+            r.interactions = r.interactions || {};
+            const cells = (this.data.interactions || []).map(it => {
+                const v = r.interactions[it.key] || 'pass';
+                const opts = ['pass', 'allow', 'deny'].concat(it.key === 'connect' ? ['probation'] : []);
+                if (!opts.includes(v)) opts.push(v);
+                const cls = v === 'allow' ? 'ok' : v === 'deny' ? 'bad' : v === 'probation' ? 'warn' : '';
+                let html = `<select class="ar-int ${cls}" data-k="${it.key}" title="${esc(it.help)}">${opts.map(o =>
+                    `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${o === 'pass' ? '– pass' : esc(o)}${['pass', 'allow', 'deny', 'probation'].includes(o) ? '' : ' (unknown)'}</option>`).join('')}</select>`;
+                if (it.key === 'connect' && v === 'probation') html += `
+                    <div class="aux">attempts / 10 pts <input type="number" class="ar-pa" data-k="attemptsPer10" value="${esc(a.attemptsPer10 ?? '')}" placeholder="${esc(pd.attemptsPer10)}" step="0.5" style="width:4.5em" /></div>
+                    <div class="aux">min. gap, s <input type="number" class="ar-pa" data-k="minIntervalSeconds" value="${esc(a.minIntervalSeconds ?? '')}" placeholder="${esc(pd.minIntervalSeconds)}" style="width:4.5em" /></div>
+                    <div class="aux">reset, min <input type="number" class="ar-pa" data-k="resetMinutes" value="${esc(a.resetMinutes ?? '')}" placeholder="${esc(pd.resetMinutes)}" style="width:4.5em" /></div>
+                    <div class="aux">floor <input type="number" class="ar-pa" data-k="floor" value="${esc(a.floor ?? '')}" placeholder="0" style="width:4.5em" /></div>`;
+                return `<td>${html}</td>`;
+            }).join('');
             return `<tr data-i="${i}" ${missing.length || !r.enabled ? 'style="opacity:.55"' : ''}>
                 <td><input type="number" class="ar-seq" value="${r.seq}" style="width:4.5em" /></td>
                 <td><input type="checkbox" class="ar-on" ${r.enabled ? 'checked' : ''} /></td>
                 <td>${conds}
                     <button type="button" class="btn ar-cond-add" style="margin-top:.3em"><i class="fa-solid fa-plus"></i> condition</button>
-                    ${missing.length ? `<div class="badge warn" title="This rule is skipped, never matched">skipped: ${esc(missing.join(', '))} not installed or missing</div>` : ''}</td>
-                <td><select class="ar-action">${actions.map(x => `<option value="${esc(x)}" ${x === r.action ? 'selected' : ''}>${esc(x)}${(this.data.actions || []).includes(x) ? '' : ' (not installed)'}</option>`).join('')}</select>${probation}</td>
-                <td>${rights}</td>
+                    ${missing.length ? `<div class="badge warn" title="This rule is skipped, never matched">skipped: ${esc(missing.join(', '))} not installed or missing</div>` : ''}
+                    <div class="nowrap" style="margin-top:.3em">
+                        <button type="button" class="btn ar-all" data-v="allow" title="Set every interaction to allow">all allow</button>
+                        <button type="button" class="btn ar-all" data-v="deny" title="Set every interaction to deny">all deny</button>
+                        <button type="button" class="btn ar-all" data-v="pass" title="Set every interaction to pass">all pass</button>
+                    </div></td>
+                ${cells}
                 <td><input type="text" class="ar-comment" value="${esc(r.comment)}" /></td>
                 <td class="nowrap aux">${hit ? `${hit.hits}<br/><span title="last hit (UTC)">${esc((hit.lastUtc || '').replace('T', ' ').slice(0, 19))}</span>` : '0'}</td>
                 <td class="nowrap">
@@ -222,20 +229,18 @@
             };
             tr.querySelector('.ar-on').onchange = (e) => { r.enabled = e.target.checked; this.changed(); this.renderRules(); };
             tr.querySelector('.ar-comment').oninput = (e) => { r.comment = e.target.value; this.changed(); };
-            tr.querySelector('.ar-action').onchange = (e) => {
-                r.action = e.target.value;
-                if (r.action === 'deny') r.rights = [];
-                if (r.action === 'probation') r.rights = r.rights.filter(x => x !== 'vote');
+            tr.querySelectorAll('.ar-int').forEach(sel => sel.onchange = () => {
+                if (sel.value === 'pass') delete r.interactions[sel.dataset.k]; else r.interactions[sel.dataset.k] = sel.value;
                 this.changed(); this.renderRules();
-            };
+            });
+            tr.querySelectorAll('.ar-all').forEach(btn => btn.onclick = () => {
+                r.interactions = {};
+                if (btn.dataset.v !== 'pass') (this.data.interactions || []).forEach(it => r.interactions[it.key] = btn.dataset.v);
+                this.changed(); this.renderRules();
+            });
             tr.querySelectorAll('.ar-pa').forEach(inp => inp.oninput = () => {
                 r.actionArgs = r.actionArgs || {};
                 if (inp.value === '') delete r.actionArgs[inp.dataset.k]; else r.actionArgs[inp.dataset.k] = inp.value;
-                this.changed();
-            });
-            tr.querySelectorAll('.ar-right').forEach(cb => cb.onchange = () => {
-                r.rights = r.rights.filter(x => x !== cb.dataset.r);
-                if (cb.checked) r.rights.push(cb.dataset.r);
                 this.changed();
             });
             tr.querySelector('.ar-cond-add').onclick = () => { r.match.push({ kind: 'rating', args: {} }); this.changed(); this.renderRules(); };
@@ -268,7 +273,7 @@
             const list = this.currentList();
             if (!list) return;
             const seq = list.rules.length ? Math.max(...list.rules.map(r => r.seq)) + 10 : 10;
-            list.rules.push({ seq, enabled: true, comment: '', match: [{ kind: 'any', args: {} }], action: 'permit', actionArgs: {}, rights: ['relay'] });
+            list.rules.push({ seq, enabled: true, comment: '', match: [{ kind: 'any', args: {} }], interactions: {}, actionArgs: {} });
             this.changed();
             this.renderRules();
         },

@@ -62,12 +62,12 @@
         <input type="number" id="Rating_ReportExchangeMinutes" name="Rating.ReportExchangeMinutes" value="@Model.Rating.ReportExchangeMinutes" step="1" />
     </div>
     <div class="f">
-        <div><label for="Rating_ConsensusOutOfTImeStartThreshold">Out-of-Time Trust Threshold</label> <span class="tip" tabindex="0" data-tip="Nodes below this rating are ignored for consensus requests made outside consensus time."></span></div>
-        <input type="number" id="Rating_ConsensusOutOfTImeStartThreshold" name="Rating.ConsensusOutOfTImeStartThreshold" value="@Model.Rating.ConsensusOutOfTImeStartThreshold" step="0.01" />
+        <div><label for="Rating_ExtraStartBasePrice">Extra consensus start price</label> <span class="tip" tabindex="0" data-tip="A consensus beyond the free daily one (23:00 UTC) costs its starter this much evidence against it, doubling with every further start within the counting window (0.5, 1, 2, 4 …)."></span></div>
+        <input type="number" id="Rating_ExtraStartBasePrice" name="Rating.ExtraStartBasePrice" value="@Model.Rating.ExtraStartBasePrice" step="0.1" />
     </div>
     <div class="f">
-        <div><label for="Rating_ConsensusOutOfTImePrice">Out-of-Time Trust Penalty</label> <span class="tip" tabindex="0" data-tip="Trust penalty applied for an out-of-time consensus request."></span></div>
-        <input type="number" id="Rating_ConsensusOutOfTImePrice" name="Rating.ConsensusOutOfTImePrice" value="@Model.Rating.ConsensusOutOfTImePrice" step="0.01" />
+        <div><label for="Rating_ExtraStartWindowHours">Extra starts counted over, h</label> <span class="tip" tabindex="0" data-tip="How far back a node's extra consensus starts are counted for the doubling price."></span></div>
+        <input type="number" id="Rating_ExtraStartWindowHours" name="Rating.ExtraStartWindowHours" value="@Model.Rating.ExtraStartWindowHours" step="1" />
     </div>
     <div class="f">
         <div><label for="Rating_KeepFullJournal">Keep full rating journal</label> <span class="tip" tabindex="0" data-tip="Keep every rating change for all days (test bench). Off: only today in detail, past days as snapshots."></span></div>

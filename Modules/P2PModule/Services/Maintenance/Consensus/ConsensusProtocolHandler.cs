@@ -42,8 +42,28 @@ public class ConsensusNodeSwapPayload
 /// <summary>
 /// Consensus request wrapper carrying identity signature proofs and non-transitive flags.
 /// </summary>
+/// <summary>
+/// "Node O started a consensus run at time T", signed with O's day key. It travels with every start ping of that run,
+/// so whoever joins knows who started it (not just the neighbour that woke it) and can charge the starter once per run.
+/// </summary>
+public class ConsensusStartTicket
+{
+    public string Origin { get; set; } = string.Empty;
+    public DateTime StartedUtc { get; set; }
+    public byte[] VerifyKey { get; set; } = Array.Empty<byte>();
+    public byte[] Signature { get; set; } = Array.Empty<byte>();
+
+    public string Key => $"{Origin}|{StartedUtc.Ticks}";
+
+    public byte[] GetHash() =>
+        SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"PSTART-V1|{Origin}|{StartedUtc.Ticks}|{Convert.ToBase64String(VerifyKey)}"));
+}
+
 public class ConsensusRequest
 {
+    /// <summary>Start pings: who started the run (not covered by this request's signature; it carries its own).</summary>
+    public ConsensusStartTicket? StartTicket { get; set; }
+
     public string NodeIdFrom { get; set; } = string.Empty;
     public DateTime TimeStamp { get; set; } = DateTime.UtcNow;
     public bool NonTransitive { get; set; } = true;
@@ -283,6 +303,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         {
             return false;
         }
+        session.StartTicket = CreateStartTicket();   // we started this run: our signed ticket goes with every start ping
 
         SeedVisitQueueFromPeerTracker();
         RegisterConsensusNetworkHandlers();
@@ -492,6 +513,24 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         var (verdict, refusal) = await CheckSignedRequestAsync(senderNodeId, frame, "start ping");
         if (refusal != null) return refusal;
 
+        // Who started this run: the signed ticket in the ping, or the sender itself when the ticket is missing,
+        // stale or does not verify (then the sender pays for it)
+        ConsensusRequest? startReq = null;
+        try { startReq = JsonSerializer.Deserialize<ConsensusRequest>(frame.SerializedPayload ?? string.Empty); } catch { }
+        var ticket = ResolveStartTicket(startReq, senderNodeId);
+
+        // Only nodes the access rules let vote may start a consensus run (an unknown node at rating 0 may)
+        if (!_ratingService.MayVote(ticket.Origin))
+        {
+            _logger.LogInformation("[Consensus Protocol] Start ping for a run started by {Origin} (via {Sender}) refused: it has no vote here.", ticket.Origin, senderNodeId);
+            return "REFUSED";
+        }
+
+        // Runs beyond the free daily one cost their starter, more the more often it starts (once per run)
+        var scheduled = DateTime.UtcNow.Date.AddHours(ConsensusInitiatorHostedService.TargetScheduledHourUtc);
+        bool onTime = ticket.StartedUtc >= scheduled.AddMinutes(-5) && ticket.StartedUtc < scheduled.AddHours(1);
+        _ratingService.ChargeConsensusStart(ticket.Origin, ticket.Key, ticket.StartedUtc, onTime);
+
         var session = _sessionManager.GetActiveSession();
 
         if (session != null)
@@ -511,6 +550,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         var newSession = await _sessionManager.TryAcquireSessionAsync(_identity.NodeId);
         if (newSession != null)
         {
+            newSession.StartTicket = ticket;   // passed on with our own start pings for this run
             SeedVisitQueueFromPeerTracker();
             RegisterConsensusNetworkHandlers();
             LogConsensusEvent("start", new Dictionary<string, object?> { ["role"] = "joined", ["from"] = senderNodeId, ["known"] = KnownPeerCount(), ["bytes"] = TrafficCounter.ConsensusBytes, ["msgs"] = TrafficCounter.ConsensusMessages });
@@ -530,6 +570,9 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         try
         {
             var myReq = BuildSignedRequest(targetNodeId);
+            var active = _sessionManager.GetActiveSession();
+            if (active != null) active.StartTicket ??= CreateStartTicket();
+            myReq.StartTicket = active?.StartTicket ?? CreateStartTicket();
 
             var result = await _routerService.SendRequestAsync(
                 targetNodeId,
@@ -635,6 +678,40 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             catch { }
         }
         return set;
+    }
+
+    private ConsensusStartTicket CreateStartTicket()
+    {
+        var keys = _identity.GetDayKeys();
+        var ticket = new ConsensusStartTicket { Origin = _identity.NodeId, StartedUtc = DateTime.UtcNow, VerifyKey = keys.PublicVerifyKey };
+        ticket.Signature = P2PCrypto.SignData(ticket.GetHash(), keys.PrivateSignatureKey);
+        return ticket;
+    }
+
+    /// <summary>
+    /// The ticket of a start ping if it is fresh (started within the last 3 hours, not in the future) and signed with the
+    /// origin's known key; otherwise the sender is taken as the starter, now.
+    /// </summary>
+    private ConsensusStartTicket ResolveStartTicket(ConsensusRequest? req, string senderNodeId)
+    {
+        var t = req?.StartTicket;
+        var now = DateTime.UtcNow;
+        if (t != null && !string.IsNullOrEmpty(t.Origin) && t.Signature.Length > 0 && t.VerifyKey.Length > 0 &&
+            t.StartedUtc <= now.AddMinutes(5) && now - t.StartedUtc < TimeSpan.FromHours(3))
+        {
+            byte[]? known = t.Origin.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)
+                ? req!.SenderIdentity?.PublicVerifyKey
+                : _peerTracker.GetPeer(t.Origin)?.Identity?.PublicVerifyKey;
+            known ??= _peerTracker.GetPeer(t.Origin)?.Identity?.PublicVerifyKey;
+            try
+            {
+                if (known != null && known.AsSpan().SequenceEqual(t.VerifyKey) && P2PCrypto.TestSignature(t.GetHash(), t.VerifyKey, t.Signature))
+                    return t;
+            }
+            catch { }
+        }
+        // Unsigned: one run per sender per hour, so the repeated pings of one run are charged once
+        return new ConsensusStartTicket { Origin = senderNodeId, StartedUtc = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc) };
     }
 
     private ConsensusRequest BuildSignedRequest(string targetNodeId, List<string>? heldNodeIds = null)

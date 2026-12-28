@@ -87,6 +87,8 @@ public class ConsensusMergeSession
     public ConcurrentDictionary<string, int> MissingAsks { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string TargetSyncDate { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
     public string InitiatorNodeId { get; set; } = string.Empty;
+    /// <summary>Who started this consensus run, signed by it; passed on with every start ping (see ConsensusStartTicket).</summary>
+    public ConsensusStartTicket? StartTicket { get; set; }
 
     /// <summary>
     /// Id of the IConsensusChannel (see Common.Interfaces.Consensus.IConsensusChannel) this session

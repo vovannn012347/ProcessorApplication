@@ -38,8 +38,8 @@ public class ConsensusInitiatorHostedService : BackgroundService
 
     private string _lastExecutedDateKey = string.Empty;
     private string _noPeersLoggedDateKey = string.Empty;
-    private const int TargetScheduledHourUtc = 23; // Default 23:00 UTC daily consensus window
-    private const int MaxRandomJitterMinutes = 5; // Stagger startups up to 5 minutes
+    public const int TargetScheduledHourUtc = 23; // Default 23:00 UTC daily consensus window
+    public const int MaxRandomJitterMinutes = 5; // Stagger startups up to 5 minutes
 
     public ConsensusInitiatorHostedService(
         IConsensusProtocolHandler protocolHandler,

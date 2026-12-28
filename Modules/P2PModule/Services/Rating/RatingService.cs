@@ -90,8 +90,18 @@ public interface IRatingService
     /// <summary>Whether we pass this node's bundles and gossip on (access rules: relay right).</summary>
     bool MayRelay(string nodeId);
 
+    /// <summary>Whether the access rules let this node vote (and so start a consensus run); an unknown node at 0 may.</summary>
+    bool MayVote(string nodeId);
+
     /// <summary>Weight of a node's say in consensus decisions: its belief b >= 0; 0 for unknown nodes and nodes on probation.</summary>
     double GetConsensusWeight(string nodeId);
+
+    /// <summary>
+    /// A consensus run started by <paramref name="originId"/> (once per run, by ticket key). The first on-time run per
+    /// UTC day is free; every other one costs indirect evidence against the starter: ExtraStartBasePrice for the first
+    /// extra run within ExtraStartWindowHours, doubling with each further one (capped at TrapdoorWeight). Returns the price.
+    /// </summary>
+    double ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime);
 
     /// <summary>Takes in a verified signed bundle (newer than the one held for its origin) and records its items as reports.</summary>
     bool AcceptBundle(TrustBundle bundle);
@@ -351,6 +361,8 @@ public class RatingService : IRatingService
 
     public bool MayRelay(string nodeId) => Decide(nodeId, AccessPurpose.Relay).Allows(AccessPurpose.Relay);
 
+    public bool MayVote(string nodeId) => IsSelf(nodeId) || Decide(nodeId, AccessPurpose.Vote).Allows(AccessPurpose.Vote);
+
     public int RequiredAttempts(double rating)
     {
         var cfg = _settings.CurrentValue;
@@ -405,6 +417,50 @@ public class RatingService : IRatingService
     {
         public int Count;
         public DateTime LastCounted;
+    }
+
+    private readonly ConcurrentDictionary<string, DateTime> _seenRuns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<(DateTime At, bool Paid)>> _starts = new(StringComparer.OrdinalIgnoreCase);
+
+    public double ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime)
+    {
+        if (string.IsNullOrEmpty(originId) || IsSelf(originId)) return 0;
+        var now = DateTime.UtcNow;
+        if (!_seenRuns.TryAdd(runKey, now)) return 0;   // this run is already counted
+        foreach (var old in _seenRuns.Where(kv => now - kv.Value > TimeSpan.FromDays(2)).Select(kv => kv.Key).ToList()) _seenRuns.TryRemove(old, out _);
+
+        var cfg = _settings.CurrentValue;
+        var window = TimeSpan.FromHours(Math.Max(1, cfg.ExtraStartWindowHours));
+        var list = _starts.GetOrAdd(originId, _ => new List<(DateTime, bool)>());
+        double price;
+        int paidBefore;
+        lock (list)
+        {
+            list.RemoveAll(s => now - s.At > TimeSpan.FromDays(2) && now - s.At > window);
+            bool freeUsedToday = list.Any(s => !s.Paid && s.At.Date == startedUtc.Date);
+            if (onTime && !freeUsedToday)
+            {
+                list.Add((startedUtc, false));
+                return 0;
+            }
+            paidBefore = list.Count(s => s.Paid && now - s.At <= window);
+            list.Add((startedUtc, true));
+            price = Math.Min(Math.Max(1, cfg.TrapdoorWeight), Math.Max(0, cfg.ExtraStartBasePrice) * Math.Pow(2, paidBefore));
+        }
+        if (price <= 0) return 0;
+
+        double before = 0, after = 0;
+        _peerTracker.UpdateEvidence(originId, st =>
+        {
+            before = OpinionLocked(originId, st, true).Rating;
+            DecayLocked(st, now);
+            st.EvidenceIndirect += price;
+            after = OpinionLocked(originId, st, true).Rating;
+            return after;
+        });
+        Log(originId, "ExtraConsensusStart", $"started an extra consensus run ({paidBefore + 1} in {cfg.ExtraStartWindowHours:0} h{(onTime ? ", in the daily window but not the first today" : ", outside the daily window")})",
+            null, 0, price, before, after);
+        return price;
     }
 
     public double GetConsensusWeight(string nodeId)

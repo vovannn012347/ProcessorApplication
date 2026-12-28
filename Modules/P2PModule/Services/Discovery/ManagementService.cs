@@ -251,7 +251,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
 
     public async Task<bool> DiscoverNewConsensus()
     {
-        string syncDate = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string syncDate = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         var activeConnections = _connectionManager.GetActiveConnections().ToList();
 

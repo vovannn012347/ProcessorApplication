@@ -277,7 +277,7 @@ public sealed class ConsensusEvidence
     public string SubjectNodeId { get; set; } = string.Empty;
     public string ConsensusDate { get; set; } = string.Empty;
     public string DetectedByNodeId { get; set; } = string.Empty;
-    public DateTime DetectedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime DetectedUtc { get; set; } = P2PTime.UtcNow;
     public string Reason { get; set; } = string.Empty;
     public List<EvidenceVersion> Versions { get; set; } = new();
     /// <summary>Signature chain links involved (for a delta whose chain does not verify).</summary>

@@ -613,7 +613,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
         var peerNode = _peerTracker.GetPeer(nodeId);
         if (peerNode != null)
         {
-            peerNode.LastSeen = DateTime.UtcNow;
+            peerNode.LastSeen = P2PTime.UtcNow;
             peerNode.IsVerified = true;
 
             // Sync connection clock offset to model if connection exists
@@ -1182,7 +1182,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                 var node = _peerTracker.GetPeer(nodeId);
                 if (node != null)
                 {
-                    node.LastSeen = DateTime.UtcNow;
+                    node.LastSeen = P2PTime.UtcNow;
                     await _peerTracker.UpdatePeerAsync(node);
                 }
 

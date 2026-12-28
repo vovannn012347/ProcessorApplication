@@ -41,10 +41,11 @@ public static class ConsensusEventLog
         {
             var line = new Dictionary<string, object?>
             {
-                ["t"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                ["t"] = P2PTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
                 ["node"] = nodeId,
                 ["ev"] = ev,
             };
+            if (P2PTime.IsVirtual) line["rt"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");   // real time next to history time
             if (sessionId != null) line["session"] = sessionId.Value.ToString("N");
             if (extra != null)
             {

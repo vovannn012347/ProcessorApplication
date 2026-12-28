@@ -140,7 +140,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             if (!Directory.Exists(activeMergesPath)) return;
 
             var subDirectories = Directory.GetDirectories(activeMergesPath);
-            string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string todayKey = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
             foreach (var dir in subDirectories)
             {
@@ -180,7 +180,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
 
         if (string.IsNullOrWhiteSpace(targetDateKey))
         {
-            targetDateKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            targetDateKey = P2PTime.UtcNow.ToString("yyyy-MM-dd");
         }
 
         string basePath = _p2pSettings.CurrentValue.DataStoragePath ?? "./Module_Data/P2P";

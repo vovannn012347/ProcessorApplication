@@ -31,7 +31,7 @@ internal sealed class RatingJournal
         try
         {
             string dir = Path.Combine(_dir() ?? "./Module_Data/P2P", "rating_journal");
-            string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string today = P2PTime.UtcNow.ToString("yyyy-MM-dd");
             lock (_lock)
             {
                 Directory.CreateDirectory(dir);
@@ -44,7 +44,8 @@ internal sealed class RatingJournal
                 }
                 var line = new Dictionary<string, object?>
                 {
-                    ["t"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                    ["t"] = P2PTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                    ["rt"] = P2PTime.IsVirtual ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") : null,
                     ["node"] = nodeId,
                     ["kind"] = kind,
                     ["reason"] = reason,

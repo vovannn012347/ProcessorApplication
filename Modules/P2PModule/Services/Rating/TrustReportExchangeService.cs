@@ -183,7 +183,7 @@ public class TrustReportExchangeService : BackgroundService
             var bundle = new TrustBundle
             {
                 Origin = _identity.NodeId,
-                CreatedUtc = DateTime.UtcNow,
+                CreatedUtc = P2PTime.UtcNow,
                 VerifyKey = keys.PublicVerifyKey,
                 Items = _rating.GetOwnReports().Take(MaxItems).ToList(),
             };

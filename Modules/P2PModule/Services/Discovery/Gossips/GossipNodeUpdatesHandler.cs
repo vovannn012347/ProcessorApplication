@@ -138,8 +138,8 @@ public class GossipNodeUpdatesHandler : IHostedService, IDisposable
                 }
 
                 // Prevent future-dated timestamps
-                DateTime nowUtc = DateTime.UtcNow;
-                if (incomingNode.Identity.SignatureTime > nowUtc.AddMinutes(5))
+                DateTime nowUtc = P2PTime.UtcNow;
+                if (incomingNode.Identity.SignatureTime > nowUtc + P2PTime.Tolerance(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30)))
                 {
                     _logger.LogWarning("[Gossip Engine] Dropping node update for {TargetNodeId} - Signature time is in the future.", targetNodeId);
                     continue;

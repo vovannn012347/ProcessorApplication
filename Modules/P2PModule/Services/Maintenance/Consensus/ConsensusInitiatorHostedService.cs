@@ -61,7 +61,7 @@ public class ConsensusInitiatorHostedService : BackgroundService
         {
             try
             {
-                var nowUtc = DateTime.UtcNow;
+                var nowUtc = P2PTime.UtcNow;
                 string todayKey = nowUtc.ToString("yyyy-MM-dd");
 
                 // Check if we are inside the scheduled hour window and haven't triggered consensus for today
@@ -96,7 +96,7 @@ public class ConsensusInitiatorHostedService : BackgroundService
             }
 
             // Check clock status every 30 seconds
-            await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken);
+            await Task.Delay(P2PTime.RealDelay(TimeSpan.FromMinutes(2)), stoppingToken);
         }
     }
 
@@ -115,7 +115,7 @@ public class ConsensusInitiatorHostedService : BackgroundService
             todayKey, jitterDelay.TotalMinutes, jitterSeconds);
 
         // Wait out the randomized jitter delay
-        await Task.Delay(jitterDelay, stoppingToken);
+        await Task.Delay(P2PTime.RealDelay(jitterDelay), stoppingToken);
 
         // Re-check after jitter delay: another node may have sent us a start ping while we were waiting!
         if (_sessionManager.IsBusy())

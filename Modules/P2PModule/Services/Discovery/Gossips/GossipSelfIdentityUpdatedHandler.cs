@@ -63,7 +63,7 @@ public class GossipSelfIdentityUpdatedHandler : IHostedService, IDisposable
             Identity = nodeImmutableData
         };
 
-        string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string todayKey = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         var nodeUpdateHash = nodeImmutableData.GetNodeDataHash();
         nodeUpdate.Signatures = _challengeService.GenerateSignatures(nodeUpdateHash).Values.ToList();

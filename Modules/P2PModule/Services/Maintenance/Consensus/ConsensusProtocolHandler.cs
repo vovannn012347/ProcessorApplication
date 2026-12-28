@@ -690,7 +690,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
     private ConsensusStartTicket CreateStartTicket()
     {
         var keys = _identity.GetDayKeys();
-        var ticket = new ConsensusStartTicket { Origin = _identity.NodeId, StartedUtc = DateTime.UtcNow, VerifyKey = keys.PublicVerifyKey };
+        var ticket = new ConsensusStartTicket { Origin = _identity.NodeId, StartedUtc = P2PTime.UtcNow, VerifyKey = keys.PublicVerifyKey };
         ticket.Signature = P2PCrypto.SignData(ticket.GetHash(), keys.PrivateSignatureKey);
         return ticket;
     }
@@ -702,9 +702,10 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
     private ConsensusStartTicket ResolveStartTicket(ConsensusRequest? req, string senderNodeId)
     {
         var t = req?.StartTicket;
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         if (t != null && !string.IsNullOrEmpty(t.Origin) && t.Signature.Length > 0 && t.VerifyKey.Length > 0 &&
-            t.StartedUtc <= now.AddMinutes(5) && now - t.StartedUtc < TimeSpan.FromHours(3))
+            t.StartedUtc <= now + P2PTime.Tolerance(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30)) &&
+            (now - t.StartedUtc < TimeSpan.FromHours(3) || RatingService.ConsensusEpochStart(t.StartedUtc) == RatingService.ConsensusEpochStart(now)))
         {
             byte[]? known = t.Origin.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)
                 ? req!.SenderIdentity?.PublicVerifyKey
@@ -738,7 +739,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
         // Earlier day keys vouch for today's identity, so a receiver that only knows an older key sees the change is ours
         byte[] identityHash = identity.GetNodeDataHash();
-        string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string today = P2PTime.UtcNow.ToString("yyyy-MM-dd");
         foreach (var day in _identity.GetRecentDayKeys(4))
         {
             if (day == today) continue;
@@ -883,7 +884,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
         for (int i = 0; i < 7; i++)
         {
-            string day = DateTime.UtcNow.AddDays(-i).ToString("yyyy-MM-dd");
+            string day = P2PTime.UtcNow.AddDays(-i).ToString("yyyy-MM-dd");
             try { Add(day, _consensusStore.GetHistoricalPeer(day, nodeId)?.Identity?.PublicVerifyKey); } catch { }
         }
 
@@ -898,7 +899,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
     private void SaveRequestEvidence(SignedRequestVerdict verdict, string senderNodeId, ConsensusRequest? req, string what)
     {
-        string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string today = P2PTime.UtcNow.ToString("yyyy-MM-dd");
         string basePath = _p2pSettings.CurrentValue.DataStoragePath ?? "./Module_Data/P2P";
         var evidence = new ConsensusEvidence
         {
@@ -1056,7 +1057,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                 .ThenBy(x => x.TimestampUtc)
                 .LastOrDefault();
             int order = (prevSig?.Order ?? 0) + 1;
-            long timestamp = DateTime.UtcNow.Ticks;
+            long timestamp = P2PTime.UtcNow.Ticks;
 
             byte[] localSigBytes = ComputeChainLinkSignature(
                 prevSig?.Signature, order, _identity.NodeId, targetNodeId, timestamp, session.DayKeySignatureKey);
@@ -1209,7 +1210,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                                     s.Order == req.SignatureOrder &&
                                     string.Equals(s.SignerNodeId, senderNodeId, StringComparison.OrdinalIgnoreCase));
             int order = req.SignatureOrder + 1;
-            long timestamp = DateTime.UtcNow.Ticks;
+            long timestamp = P2PTime.UtcNow.Ticks;
             byte[] targetSigBytes = ComputeChainLinkSignature(
                 requesterLink?.Signature ?? req.PreviousSignature?.Signature, order, _identity.NodeId, senderNodeId, timestamp, session.DayKeySignatureKey);
 
@@ -2332,8 +2333,10 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
 
     private bool IsMidnightBoundaryReached()
     {
-        var now = DateTime.UtcNow;
-        return now.Hour == 0 && now.Minute < 5;
+        // The history day the run belongs to is over (history time may run fast: a 5-minute check window could be missed)
+        var session = _sessionManager.GetActiveSession();
+        return session != null && !string.IsNullOrEmpty(session.TargetSyncDate) &&
+               !string.Equals(session.TargetSyncDate, P2PTime.Today, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

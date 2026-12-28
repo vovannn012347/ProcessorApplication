@@ -150,7 +150,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
         if (pick == "equivocate")
         {
             // Two different self-records with the same signature time, one or the other depending on the receiver
-            lock (_lock) { if (_equivocationTime == default) _equivocationTime = DateTime.UtcNow; }
+            lock (_lock) { if (_equivocationTime == default) _equivocationTime = P2PTime.UtcNow; }
             var keys = _identity.GetDayKeys();
             var self = _identity.GetImmutableData();
             self.SignatureTime = _equivocationTime;
@@ -158,7 +158,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
             if (variantB) self.SignalingEndpoints = self.SignalingEndpoints.Concat(new[] { "equivocation.invalid:1" }).ToList();
             self.Signature = P2PCrypto.SignData(self.GetNodeDataHash(), keys.PrivateSignatureKey);
             nodes.RemoveAll(n => n.Identity?.NodeId != null && n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase));
-            nodes.Add(new PeerNodeTransferred { Identity = self, LastSeen = DateTime.UtcNow });
+            nodes.Add(new PeerNodeTransferred { Identity = self, LastSeen = P2PTime.UtcNow });
             Log("equivocate", toNodeId, $"self-record variant {(variantB ? "B" : "A")} at {_equivocationTime:O}");
         }
 
@@ -180,7 +180,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
                     Roles = victim.Identity.Roles.ToList(),
                     SignalingEndpoints = victim.Identity.SignalingEndpoints.ToList(),
                     ConsensusChannels = victim.Identity.ConsensusChannels.ToList(),
-                    SignatureTime = DateTime.UtcNow,
+                    SignatureTime = P2PTime.UtcNow,
                 };
                 forged.Signature = P2PCrypto.SignData(forged.GetNodeDataHash(), keys.PrivateSignatureKey);
                 victim.Identity = forged;

@@ -34,7 +34,7 @@ public class ConsensusSessionDeltaItem
     /// <summary>Chain signers we had no key for when the delta arrived (taken in on trust, not counted as visited).</summary>
     public List<string> UnconfirmedSigners { get; set; } = new();
     public string SourceNodeId { get; set; } = string.Empty;
-    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedUtc { get; set; } = P2PTime.UtcNow;
 
     /// <summary>
     /// Path to the root directory for this delta: {StagingOperation.BasePath}/generated_deltas/{DeltaId}
@@ -61,7 +61,7 @@ public class ChainSignature
     public int Order { get; set; }
     public string SignerNodeId { get; set; } = string.Empty;
     public string TargetNodeId { get; set; } = string.Empty;
-    public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+    public DateTime TimestampUtc { get; set; } = P2PTime.UtcNow;
     public byte[] Signature { get; set; } = Array.Empty<byte>();
 }
 
@@ -85,7 +85,7 @@ public class ConsensusMergeSession
     public DateTime StartedUtc { get; set; } = DateTime.UtcNow;
     /// <summary>How often each missing node's record was asked for; after a few tries it is left to the next round.</summary>
     public ConcurrentDictionary<string, int> MissingAsks { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public string TargetSyncDate { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
+    public string TargetSyncDate { get; set; } = P2PTime.UtcNow.ToString("yyyy-MM-dd");
     public string InitiatorNodeId { get; set; } = string.Empty;
     /// <summary>Who started this consensus run, signed by it; passed on with every start ping (see ConsensusStartTicket).</summary>
     public ConsensusStartTicket? StartTicket { get; set; }
@@ -244,7 +244,7 @@ public class ConsensusSessionManager : IConsensusSessionManager
 
         try
         {
-            string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string todayKey = P2PTime.UtcNow.ToString("yyyy-MM-dd");
             var stagingOp = await _mergeEngine.CreateStagingOperationAsync(todayKey);
 
             // The session caches its own copy of the day keys, taken as ONE locked snapshot: the
@@ -475,7 +475,7 @@ public class ConsensusSessionManager : IConsensusSessionManager
                 SignerNodeId = signerNodeId,
                 TargetNodeId = targetNodeId,
                 Signature = signature ?? Array.Empty<byte>(),
-                TimestampUtc = DateTime.UtcNow
+                TimestampUtc = P2PTime.UtcNow
             };
 
             session.SyncSetSignatures[ChainLinkKey(item)] = item;
@@ -612,7 +612,7 @@ public class ConsensusSessionManager : IConsensusSessionManager
         }
 
         var chain = signatureChain ?? session.SyncSetSignatures.Values.OrderBy(x => x.Order).ToList();
-        DateTime createdUtc = DateTime.UtcNow;
+        DateTime createdUtc = P2PTime.UtcNow;
         byte[] deltaSignature = ComputeDeltaSignature(_identity.NodeId, createdUtc, chain, session.DayKeySignatureKey);
 
         var deltaItem = new ConsensusSessionDeltaItem
@@ -740,7 +740,7 @@ public class ConsensusSessionManager : IConsensusSessionManager
         {
             DeltaId = deltaId,
             SourceNodeId = sourceNodeId,
-            CreatedUtc = incomingMetadata?.CreatedUtc ?? DateTime.UtcNow,
+            CreatedUtc = incomingMetadata?.CreatedUtc ?? P2PTime.UtcNow,
             DeltaFolderPath = downloadedFolderPath,
             SignatureChain = chain,
             Signature = incomingMetadata?.Signature ?? Array.Empty<byte>(),

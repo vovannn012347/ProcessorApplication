@@ -71,7 +71,7 @@ public class ConsensusStore : IConsensusStore, IDisposable
         Directory.CreateDirectory(_mergeBaseDir);
 
         var days = GetAvailableHistoricalDays();
-        _latestConsensusDirName = days.FirstOrDefault() ?? DateTime.UtcNow.ToString("yyyy-MM-dd");
+        _latestConsensusDirName = days.FirstOrDefault() ?? P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         return Task.CompletedTask;
     }
@@ -129,7 +129,7 @@ public class ConsensusStore : IConsensusStore, IDisposable
         {
             string dayDir = Path.Combine(_historyDir, dayKey);
             Directory.CreateDirectory(dayDir);
-            File.WriteAllText(Path.Combine(dayDir, "manifest.txt"), $"completed {DateTime.UtcNow:O}");
+            File.WriteAllText(Path.Combine(dayDir, "manifest.txt"), $"completed {P2PTime.UtcNow:O}");
 
             if (string.CompareOrdinal(dayKey, _latestConsensusDirName) >= 0)
             {
@@ -144,7 +144,7 @@ public class ConsensusStore : IConsensusStore, IDisposable
 
     public bool IsOutdated()
     {
-        string todayDirName = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string todayDirName = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         // If today's directory hasn't been written or we have skipped a day, we are outdated
         string todayPath = Path.Combine(_historyDir, todayDirName);

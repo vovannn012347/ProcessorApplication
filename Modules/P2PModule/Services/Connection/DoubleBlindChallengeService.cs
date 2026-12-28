@@ -57,7 +57,7 @@ public class HandshakeSession
     /// so a peer without shared history can still prove it holds the keys of the identity it presents.
     /// Today's checks are a gate only; they don't count towards Confidence/reputation.
     /// </summary>
-    public string TodayKey { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
+    public string TodayKey { get; set; } = global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd");
 }
 
 
@@ -180,7 +180,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         if (peerNode != null)
         {
             peerNode.Identity = identity;
-            peerNode.LastSeen = DateTime.UtcNow;
+            peerNode.LastSeen = global::P2PModule.P2PTime.UtcNow;
             peerNode.Signatures = signatures;
             //peerNode.Refresh.Clear();
         }
@@ -189,7 +189,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             peerNode = new PeerNodeRuntime
             {
                 Identity = identity,
-                LastSeen = DateTime.UtcNow,
+                LastSeen = global::P2PModule.P2PTime.UtcNow,
                 Signatures = signatures,
             };
         }
@@ -300,7 +300,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
     {
         var decryptedMap = new Dictionary<string, byte[]>();
 
-        string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string todayKey = global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd");
         foreach (var env in envelopes)
         {
             // Today = the current key, the one our identity advertises (a history entry for today could hold an older one)
@@ -338,14 +338,14 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
 
         // Fetch private signature certificate for the historical day.
         // Today = the current key, the one our identity advertises (a history entry for today could hold an older one).
-        byte[]? privateKey = day == DateTime.UtcNow.ToString("yyyy-MM-dd")
+        byte[]? privateKey = day == global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd")
             ? _identity.PrivateSignatureKey
             : _identity.GetPrivateCertificate(day);
 
         // A past day we hold no key for (we did not exist yet, or our history was reset): say nothing. Signing it
         // with today's key could only fail against the verifier's record of that day and count as a FAILED check;
         // an omitted day counts as unknown.
-        bool requestedToday = day == DateTime.UtcNow.ToString("yyyy-MM-dd");
+        bool requestedToday = day == global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd");
         if ((privateKey == null || privateKey.Length == 0) && !requestedToday)
         {
             _logger.LogInformation("[Blind Challenge] No key of ours for {Day}: that day is left unanswered.", day);
@@ -413,7 +413,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
     {
         CleanExpiredChallenges();
 
-        string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string todayKey = global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         _logger.LogInformation("[Challenge Engine] Compiling randomized challenge envelopes for peer: {PeerId}", proverNodeId);
 
@@ -483,7 +483,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         //response.Identity.Signature = P2PCrypto.SignData(response.Identity.GetNodeDataHash(), _identity.PrivateSignatureKey);
 
         // Initialize inbound session tracking
-        string todayKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        string todayKey = global::P2PModule.P2PTime.UtcNow.ToString("yyyy-MM-dd");
         var inboundSession = new HandshakeSession
         {
             HandshakeId = request.HandShakeId,

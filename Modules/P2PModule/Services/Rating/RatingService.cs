@@ -175,7 +175,7 @@ public class RatingService : IRatingService
     {
         if (string.IsNullOrEmpty(nodeId) || IsSelf(nodeId) || weight <= 0) return;
         var cfg = _settings.CurrentValue;
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
 
         if (ev == TrustEvent.Handshake)
         {
@@ -215,7 +215,7 @@ public class RatingService : IRatingService
         evidenceFor = Sane(evidenceFor);
         evidenceAgainst = Sane(evidenceAgainst);
         trap = Sane(trap);
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         var cfg = _settings.CurrentValue;
 
         int accusations = 0;
@@ -257,7 +257,7 @@ public class RatingService : IRatingService
         if (accuserNodeId.Equals(accusedNodeId, StringComparison.OrdinalIgnoreCase) || IsSelf(accusedNodeId)) return;
         var cfg = _settings.CurrentValue;
         var accuser = GetOpinion(accuserNodeId, includeReports: false);
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
 
         // The accused: as much as we believe the accuser (an accuser we don't trust changes nothing)
         double against = Math.Max(0, cfg.UnprovenAccusationWeight) * accuser.Belief * accusations;
@@ -309,7 +309,7 @@ public class RatingService : IRatingService
         if (st == null) return item;
         lock (st)
         {
-            var (r, s, trap, _) = DecayedOwn(st, DateTime.UtcNow);
+            var (r, s, trap, _) = DecayedOwn(st, P2PTime.UtcNow);
             item.For = Math.Round(r, 4);
             item.Against = Math.Round(s, 4);
             item.Trap = Math.Round(trap, 4);
@@ -436,7 +436,7 @@ public class RatingService : IRatingService
     public ConsensusStartCharge ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime)
     {
         if (string.IsNullOrEmpty(originId) || IsSelf(originId)) return new ConsensusStartCharge(true, 0, 0);
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         var cfg = _settings.CurrentValue;
         var epoch = ConsensusEpochStart(now);
 
@@ -509,8 +509,8 @@ public class RatingService : IRatingService
         if (bundle == null || string.IsNullOrEmpty(bundle.Origin) || IsSelf(bundle.Origin)) return false;
         LoadBundles();
         var cfg = _settings.CurrentValue;
-        if ((DateTime.UtcNow - bundle.CreatedUtc).TotalDays > Math.Max(0.1, cfg.ReportMaxAgeDays)) return false;
-        if (bundle.CreatedUtc > DateTime.UtcNow.AddMinutes(10)) return false;   // from the future: refused
+        if ((P2PTime.UtcNow - bundle.CreatedUtc).TotalDays > Math.Max(0.1, cfg.ReportMaxAgeDays)) return false;
+        if (bundle.CreatedUtc > P2PTime.UtcNow + P2PTime.Tolerance(TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(30))) return false;   // from the future: refused
         if (_bundles.TryGetValue(bundle.Origin, out var held) && held.CreatedUtc >= bundle.CreatedUtc) return false;
         _bundles[bundle.Origin] = bundle;
         foreach (var item in bundle.Items)
@@ -527,7 +527,7 @@ public class RatingService : IRatingService
     {
         LoadBundles();
         double maxAge = Math.Max(0.1, _settings.CurrentValue.ReportMaxAgeDays);
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         foreach (var old in _bundles.Where(kv => (now - kv.Value.CreatedUtc).TotalDays > maxAge).Select(kv => kv.Key).ToList())
             _bundles.TryRemove(old, out _);
         return _bundles.Values.ToList();
@@ -545,7 +545,7 @@ public class RatingService : IRatingService
             if (_chain != null && DateTime.UtcNow - _chainAt < TimeSpan.FromSeconds(30)) return _chain;
         }
         LoadBundles();
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         var best = new Dictionary<string, (TrustOpinion Trust, HashSet<string> Path)>(StringComparer.OrdinalIgnoreCase);
         var frontier = new List<string>();
         foreach (var peer in _peerTracker.GetLastSeenNodes(PeerTracker.DefaultNodeComparer))
@@ -627,7 +627,7 @@ public class RatingService : IRatingService
     /// <summary>Opinion of X from its state (caller holds X's lock). Reporters' states are read under their own locks.</summary>
     private TrustOpinion OpinionLocked(string nodeId, NodePersistentState st, bool includeReports)
     {
-        var now = DateTime.UtcNow;
+        var now = P2PTime.UtcNow;
         var cfg = _settings.CurrentValue;
         var (r, s, trap, indirect) = DecayedOwn(st, now);
         double R = r, S = s + trap + indirect;

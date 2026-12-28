@@ -14,8 +14,8 @@ namespace P2PModule.Services.Persistence;
 
 public class PeerTrackerIndex
 {
-    public DateTime TodayIndexData { get; set; } = DateTime.UtcNow;
-    public string TodayIndex { get; set; } = DateTime.Now.ToString("yyyy-MM-dd");
+    public DateTime TodayIndexData { get; set; } = P2PTime.UtcNow;
+    public string TodayIndex { get; set; } = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 }
 
 
@@ -275,7 +275,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
     {
         try
         {
-            string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string today = P2PTime.UtcNow.ToString("yyyy-MM-dd");
             var historicPeer = _archiveStore.GetHistoricalPeer(today, nodeId);
             if (historicPeer != null)
             {
@@ -363,14 +363,14 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
             _nodesCache[identity.NodeId] = cache;
         }
 
-        cache.LastSeen = DateTime.UtcNow;
+        cache.LastSeen = P2PTime.UtcNow;
 
         if (!_nodeIndex.TryGetValue(identity.NodeId, out var cacheIndex))
         {
             cacheIndex = new NodePersistentState
             {
                 NodeId = identity.NodeId,
-                LastUpdate = DateTime.UtcNow
+                LastUpdate = P2PTime.UtcNow
             };
 
             _nodeIndex[identity.NodeId] = cacheIndex;
@@ -379,7 +379,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
         else
         if (identityChanged)
         {
-            cacheIndex.LastUpdate = DateTime.UtcNow;
+            cacheIndex.LastUpdate = P2PTime.UtcNow;
             InvokeOnPeerUpdate(cache);
         }
 
@@ -387,7 +387,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
 
         if (cacheIndex.LastIndexEpoch != SavedIndex?.TodayIndex || identityChanged)
         {
-            cacheIndex.LastIndexEpoch = SavedIndex?.TodayIndex ?? DateTime.UtcNow.ToString("yyyy-MM-dd");
+            cacheIndex.LastIndexEpoch = SavedIndex?.TodayIndex ?? P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
             _archiveStore.UpdateHistoricalPeer(cacheIndex.LastIndexEpoch, identity.NodeId, cache);
         }
@@ -428,7 +428,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
             cacheIndex = new NodePersistentState
             {
                 NodeId = identity.NodeId,
-                LastUpdate = DateTime.UtcNow
+                LastUpdate = P2PTime.UtcNow
             };
 
             _nodeIndex[identity.NodeId] = cacheIndex;
@@ -440,7 +440,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
             InvokeOnPeerUpdate(cache);
         }
 
-        cacheIndex.LastUpdate = DateTime.UtcNow;
+        cacheIndex.LastUpdate = P2PTime.UtcNow;
         cacheIndex.TrustScore = cache.TrustScore;
 
         if (cacheIndex.LastIndexEpoch != SavedIndex?.TodayIndex || identityChanged)
@@ -471,12 +471,12 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
     {
         if (_nodesCache.TryGetValue(nodeId, out var cache))
         {
-            cache.LastSeen = DateTime.UtcNow;
+            cache.LastSeen = P2PTime.UtcNow;
         }
 
         if (_nodeIndex.TryGetValue(nodeId, out var cacheIndex))
         {
-            cacheIndex.LastUpdate = DateTime.UtcNow;
+            cacheIndex.LastUpdate = P2PTime.UtcNow;
         }
     }
 
@@ -490,7 +490,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
         {
             rating = mutate(state);
             state.TrustScore = rating;
-            state.LastUpdate = DateTime.UtcNow;
+            state.LastUpdate = P2PTime.UtcNow;
         }
         if (_nodesCache.TryGetValue(nodeId, out var runtimeNode)) runtimeNode.TrustScore = rating;
         Volatile.Write(ref _isWritePending, 1);
@@ -504,7 +504,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
     {
         if (string.IsNullOrEmpty(nodeId)) return Task.CompletedTask;
 
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = P2PTime.UtcNow;
 
         if (_nodeIndex.TryGetValue(nodeId, out var state))
         {
@@ -574,8 +574,8 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
         if (Interlocked.Exchange(ref _isWritePending, 0) == 0) return;
 
         //var nodesToGossip = new List<string>();
-        SavedIndex.TodayIndexData = DateTime.UtcNow;
-        SavedIndex.TodayIndex = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        SavedIndex.TodayIndexData = P2PTime.UtcNow;
+        SavedIndex.TodayIndex = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
         int allowedNewNodesQuota = _newNodeLimit;
         int newNodesPersistedCount = 0;
@@ -588,7 +588,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
             string nodeId = kvp.Key;
             PeerNodeRuntime currentMemoryNode = kvp.Value; // Using PeerNodeRuntime from cache context
 
-            if ((DateTime.UtcNow - currentMemoryNode.LastSeen).Days > 0)
+            if ((P2PTime.UtcNow - currentMemoryNode.LastSeen).Days > 0)
             {
                 _nodesCache.Remove(nodeId, out _);
                 continue;
@@ -679,7 +679,7 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
         int nodeDaysToKeep = _storageSettings.CurrentValue.RetainedNodeHistoryEpochs;
         if (nodeDaysToKeep <= 0) nodeDaysToKeep = 7; // Per-node floor bound
 
-        DateTime cutoffDate = DateTime.UtcNow.Date.AddDays(-daysToKeep);
+        DateTime cutoffDate = P2PTime.UtcNow.Date.AddDays(-daysToKeep);
         _logger.LogInformation("[Peer Tracker] Initiating prioritized history pruning sweep. Global epoch retention limit: {Days} days. Node floor history size limit: {NodeDays} epochs.",
             daysToKeep, nodeDaysToKeep);
 

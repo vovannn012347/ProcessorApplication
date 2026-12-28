@@ -29,7 +29,7 @@ public class NodeConfig
     public byte[] PrivateSignatureKey { get; set; } = Array.Empty<byte>();
     public byte[] PublicVerifykey { get; set; } = Array.Empty<byte>();
     public string LastMasterKey { get; set; } = string.Empty; //last hash
-    public DateTime SaveTime { get; set; } = DateTime.UtcNow;
+    public DateTime SaveTime { get; set; } = P2PTime.UtcNow;
 }
 
 
@@ -264,7 +264,7 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             Directory.CreateDirectory(_identityHistoryPath);
         }
 
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = P2PTime.UtcNow;
 
         try
         {
@@ -306,7 +306,7 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             Directory.CreateDirectory(_identityHistoryPath);
         }
 
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = P2PTime.UtcNow;
 
         try
         {
@@ -337,7 +337,7 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
 
             lock (_lock)
             {
-                var seedTime = DateTime.UtcNow;
+                var seedTime = P2PTime.UtcNow;
                 GenerateEncryptionKeys(masterKey, seedTime);
                 GenerateSignatureKeys(masterKey, seedTime);
 
@@ -394,14 +394,14 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             if (_dailyPrivateKey.Length > 0 && _dailyPublicKey.Length > 0 && _masterKey == "fallback" && !forceCheck)
                 return;
 
-            string todayStr = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string todayStr = P2PTime.UtcNow.ToString("yyyy-MM-dd");
             string masterKey = todayStr + "|" + _nodeId + "|fallback-salting-chain-v1";
 
             var prevSaveTime = _lastSaveTime;
 
             try
             {
-                var seedTime = DateTime.UtcNow;
+                var seedTime = P2PTime.UtcNow;
                 GenerateEncryptionKeys(masterKey, seedTime);
                 GenerateSignatureKeys(masterKey, seedTime);
                 //if (prevSaveTime.Date < seedTime.Date)
@@ -443,7 +443,7 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             File.WriteAllText(_identityPath, json);
 
             //history
-            string todayStr = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            string todayStr = P2PTime.UtcNow.ToString("yyyy-MM-dd");
             var histPath = Path.Combine(_identityHistoryPath, todayStr);
             if (!string.IsNullOrEmpty(histPath) && !Directory.Exists(histPath))
             {
@@ -631,7 +631,7 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             SignalingEndpoints = GetEndpoints(),
             Roles = GetCapablities(),
             ConsensusChannels = _channelRegistry.AdvertisedChannelIds.ToList(),
-            SignatureTime = DateTime.UtcNow
+            SignatureTime = P2PTime.UtcNow
         };
 
         ret.Signature = P2PCrypto.SignData(ret.GetNodeDataHash(), PrivateSignatureKey);

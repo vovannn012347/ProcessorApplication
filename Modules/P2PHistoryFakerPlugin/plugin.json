@@ -1,0 +1,8 @@
+{
+  "Id": "HistoryFaker",
+  "Name": "History faker (test bench)",
+  "Version": "1.0.0.0",
+  "HostModule": "P2P",
+  "MinHostVersion": "1.0.0.0",
+  "Environments": [ "NodeTrackerSwarm" ]
+}

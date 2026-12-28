@@ -1,0 +1,38 @@
+@model P2PHistoryFakerPlugin.Controllers.HistoryFakerViewModel
+@{
+    ViewData["Title"] = "History clock";
+    var p = Model.Parameters;
+}
+<div id="history-faker-wrapper">
+    <p class="aux">Test bench: this node runs P2P on the swarm's history clock. What it keeps and passes on (day keys, record times,
+        consensus days, rating evidence) is in history time; transport timeouts stay on the real clock. Background history of this
+        node is generated as history time passes. Settings: <span class="mono">P2P:Plugins:HistoryFaker</span>.</p>
+
+    <table class="t">
+        <tbody>
+            <tr><th>History time</th><td class="mono">@Model.HistoryNow.ToString("yyyy-MM-dd HH:mm:ss") UTC</td></tr>
+            <tr><th>Phase</th><td>@Model.Phase, x@(Model.Speed.ToString("0.#"))</td></tr>
+            <tr><th>Day of run</th><td>@Model.DayOfRun.ToString("0.00")@(p != null ? " of " + p.Days.ToString("0.#") : "")</td></tr>
+            <tr><th>Role</th><td>@(Model.IsSetter ? "time setter" : "receiver" + (string.IsNullOrEmpty(Model.FollowedSetter) ? " (any setter)" : " of " + Model.FollowedSetter))</td></tr>
+            @if (!Model.IsSetter)
+            {
+                <tr><th>Last clock message</th><td>@(Model.LastBeaconUtc != null ? $"{Model.LastBeaconUtc:HH:mm:ss} UTC from {Model.LastBeaconFrom}" : "none yet")</td></tr>
+            }
+            @if (p != null)
+            {
+                <tr><th>Run</th><td class="mono">@p.RunId (setter @p.SetterId)</td></tr>
+                <tr><th>Starts</th><td class="mono">history @p.StartHistoryUtc.ToString("yyyy-MM-dd HH:mm") at real @p.StartRealUtc.ToString("yyyy-MM-dd HH:mm:ss") UTC</td></tr>
+                <tr><th>Speeds</th><td>x@p.FastSpeed outside the window, x@p.WindowSpeed in the window (@TimeSpan.FromMinutes(p.WindowStartMinute).ToString(@"hh\:mm"), @p.WindowMinutes min)</td></tr>
+            }
+            <tr><th>Generated here</th><td>@Model.Handshakes handshakes, @Model.Noise noise faults, @Model.Suspicious suspicious events
+                @(Model.Settings.Generator.Enabled ? "" : " (generator off)")</td></tr>
+            <tr><th>Suspicious nodes</th><td>
+                @if (Model.Settings.Generator.Suspicious.Count == 0) { <span class="aux">none configured</span> }
+                @foreach (var s in Model.Settings.Generator.Suspicious)
+                {
+                    <div class="mono">@s.NodeId: @s.Kind @s.PerDay/day@(s.FromDay > 0 || s.ToDay > 0 ? $", days {s.FromDay}–{(s.ToDay > 0 ? s.ToDay.ToString() : "end")}" : "")</div>
+                }
+            </td></tr>
+        </tbody>
+    </table>
+</div>

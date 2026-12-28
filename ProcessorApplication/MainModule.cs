@@ -71,6 +71,12 @@ public class MainModule : IModule
                 Url = "/Main/SettingsIngest/Index",
                 Roles = "Admin"
             },
+            new MenuItemViewModel {
+                Name = "Plugins",
+                IconClass = "fa-solid fa-puzzle-piece",
+                Url = "/Main/Plugins/Index",
+                Roles = "Admin"
+            },
             new MenuItemViewModel { 
                 Name = "Users", 
                 IconClass = "fa-solid fa-address-book", 

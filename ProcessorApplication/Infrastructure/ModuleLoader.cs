@@ -105,6 +105,9 @@ public static class ModuleLoader
         // else to already be loaded.
         foreach (var dir in Directory.GetDirectories(modulesPath))
         {
+            // A plugin's folder is not a module (PluginLoader handles it), even if a module DLL got copied into it
+            if (File.Exists(Path.Combine(dir, Plugins.PluginLoader.ManifestFile))) continue;
+
             var dllPath = Directory.GetFiles(dir, "*.dll")
                 .FirstOrDefault(f => Path.GetFileName(f).EndsWith("Module.dll"));
 

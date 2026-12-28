@@ -12,6 +12,7 @@ using ProcessorApplication.Attributes;
 using ProcessorApplication.Configuration;
 using ProcessorApplication.Configuration.SettingsIngest;
 using ProcessorApplication.Infrastructure;
+using ProcessorApplication.Infrastructure.Plugins;
 using ProcessorApplication.Infrastructure.Web;
 using ProcessorApplication.Services;
 using ProcessorApplication.Utils;
@@ -105,6 +106,11 @@ foreach (var m in modules)
         ((IConfigurationBuilder)builder.Configuration).Add(source);
     }
 }
+
+// Module plugins: off unless <ModuleId>:Plugins:<PluginId>:Enabled (global appsettings, module settings files or the
+// module's stored settings, all added above)
+var plugins = PluginLoader.Load(modules, builder.Configuration, builder.Environment.EnvironmentName, AppContext.BaseDirectory);
+builder.Services.AddSingleton(plugins);
 
 
 // core services
@@ -231,6 +237,20 @@ foreach (var m in modules)
     }
 
     m.ConfigureServices(builder.Services, builder.Configuration.GetSection(m.ModuleId));
+
+    // the module's plugins right after it: what they register replaces the module's own registrations
+    foreach (var p in plugins.ForModule(m.ModuleId).ToList())
+    {
+        PluginLoader.Run(p, "ConfigureServices", () =>
+        {
+            mvcBuilder.AddApplicationPart(p.Assembly!);
+            if (p.ViewsAssembly != null)
+                mvcBuilder.ConfigureApplicationPartManager(apm => apm.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.CompiledRazorAssemblyPart(p.ViewsAssembly)));
+            p.Instance!.ConfigureServices(builder.Services,
+                builder.Configuration.GetSection(PluginLoader.SectionKey(m.ModuleId, p.Id)),
+                builder.Configuration.GetSection(m.ModuleId));
+        });
+    }
 }
 
 // Register the strongly-typed AdvertisedCapabilitiesRegistry container as a Singleton
@@ -245,7 +265,10 @@ var app = builder.Build();
 var moduleInstances = app.Services.GetServices<IModule>();
 
 foreach (var m in moduleInstances)
+{
     m.PrestartInit(app);
+    foreach (var p in plugins.ForModule(m.ModuleId).ToList()) PluginLoader.Run(p, "PrestartInit", () => p.Instance!.PrestartInit(app));
+}
 
 await ConfigurationBootstrapper.SeedAsync(app, moduleInstances);
 
@@ -292,6 +315,7 @@ app.UseSession();
 foreach (var m in moduleInstances)
 {
     m.Configure(app, app.Environment);
+    foreach (var p in plugins.ForModule(m.ModuleId).ToList()) PluginLoader.Run(p, "Configure", () => p.Instance!.Configure(app, app.Environment));
 }
 
 // 4. GLOBAL ROUTING (The Single Source of Truth)
@@ -313,6 +337,7 @@ app.UseEndpoints(endpoints =>
     foreach(var module in modules)
     {
         module.ConfigureEndpoints(endpoints);
+        foreach (var p in plugins.ForModule(module.ModuleId).ToList()) PluginLoader.Run(p, "ConfigureEndpoints", () => p.Instance!.ConfigureEndpoints(endpoints));
     }
 });
 

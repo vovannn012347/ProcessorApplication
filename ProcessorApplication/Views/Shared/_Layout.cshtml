@@ -61,6 +61,7 @@
             </header>
 
             <main>
+                @await Component.InvokeAsync("PluginSlot", new { slot = ProcessorApplication.Infrastructure.Plugins.PluginSlots.LayoutTop })
                 <div id="content-container">
                     @RenderBody()
                 </div>

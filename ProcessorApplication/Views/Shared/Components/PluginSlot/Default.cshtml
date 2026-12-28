@@ -1,0 +1,12 @@
+@model List<string>
+@foreach (var vc in Model)
+{
+    try
+    {
+        @await Component.InvokeAsync(vc)
+    }
+    catch (Exception ex)
+    {
+        <div class="msg warn">Plugin part '@vc' failed: @ex.GetBaseException().Message</div>
+    }
+}

@@ -10,11 +10,13 @@ public class ModuleService : IModuleService
 {
 
     private readonly IEnumerable<IModule> _modules;
+    private readonly ProcessorApplication.Infrastructure.Plugins.PluginRegistry? _plugins;
 
     public ModuleService(
-        IEnumerable<IModule> modules)
+        IEnumerable<IModule> modules, IServiceProvider services)
     {
         _modules = modules;
+        _plugins = services.GetService<ProcessorApplication.Infrastructure.Plugins.PluginRegistry>();
     }
 
     // Gets the list of modules for the TOP NAVBAR
@@ -33,6 +35,15 @@ public class ModuleService : IModuleService
     {
         var module = _modules.FirstOrDefault(m => string.Equals(m.ModuleId, moduleId, StringComparison.OrdinalIgnoreCase));
         // Pass the container down to the module
-        return module?.GetMenuItems(services)?.ToList() ?? new ();
+        var items = module?.GetMenuItems(services)?.ToList() ?? new ();
+        if (module != null && _plugins != null)
+        {
+            foreach (var p in _plugins.ForModule(module.ModuleId))
+            {
+                try { items.AddRange(p.Instance!.GetMenuItems(services) ?? Array.Empty<MenuItemViewModel>()); }
+                catch (Exception ex) { Console.WriteLine($"[Plugins] {p.Id}: GetMenuItems failed: {ex.Message}"); }
+            }
+        }
+        return items;
     }
 }

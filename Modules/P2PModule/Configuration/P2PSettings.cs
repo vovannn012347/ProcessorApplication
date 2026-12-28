@@ -133,12 +133,10 @@ public class RatingSettings
     /// <summary>Keep every change in the rating journal for all days (test bench). Otherwise only today in detail.</summary>
     public bool KeepFullJournal { get; set; } = false;
     /// <summary>
-    /// Consensus runs beyond the free daily one (23:00 UTC, the first that day per node) cost the node that started them:
-    /// this much indirect evidence against it for the first extra start in ExtraStartWindowHours, doubling with each
-    /// further one (0.5, 1, 2, 4 …, at most TrapdoorWeight). Starting now and then is cheap; starting often sinks the
-    /// starter toward probation. Nodes not allowed to vote by the access rules cannot start a consensus at all.
+    /// Consensus runs beyond the scheduled one (daily window, 23:00 UTC) cost the node that started them this much
+    /// indirect evidence against it, doubling with every extra run anybody started in the same epoch (window to window):
+    /// 2, 4, 8, 16 … A group of nodes cannot spread the cost. A starter that would fall below the probation line by
+    /// paying is refused, so only nodes with enough standing can start one at all. Nodes without a vote cannot start any.
     /// </summary>
-    public double ExtraStartBasePrice { get; set; } = 0.5;
-    /// <summary>How far back extra starts of the same node are counted for the doubling (hours).</summary>
-    public double ExtraStartWindowHours { get; set; } = 24;
+    public double ExtraStartBasePrice { get; set; } = 2;
 }

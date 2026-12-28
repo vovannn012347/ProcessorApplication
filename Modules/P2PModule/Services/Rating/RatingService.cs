@@ -97,11 +97,12 @@ public interface IRatingService
     double GetConsensusWeight(string nodeId);
 
     /// <summary>
-    /// A consensus run started by <paramref name="originId"/> (once per run, by ticket key). The first on-time run per
-    /// UTC day is free; every other one costs indirect evidence against the starter: ExtraStartBasePrice for the first
-    /// extra run within ExtraStartWindowHours, doubling with each further one (capped at TrapdoorWeight). Returns the price.
+    /// A consensus run started by <paramref name="originId"/> (once per run, by ticket key). Each node's scheduled run
+    /// (daily window, 23:00 UTC) is free once per epoch; every other run costs indirect evidence against its starter:
+    /// ExtraStartBasePrice × 2^(extra runs anybody started this epoch). A starter that would fall below the probation
+    /// line by paying is refused (Allowed = false) and not charged.
     /// </summary>
-    double ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime);
+    ConsensusStartCharge ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime);
 
     /// <summary>Takes in a verified signed bundle (newer than the one held for its origin) and records its items as reports.</summary>
     bool AcceptBundle(TrustBundle bundle);
@@ -420,34 +421,65 @@ public class RatingService : IRatingService
     }
 
     private readonly ConcurrentDictionary<string, DateTime> _seenRuns = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, List<(DateTime At, bool Paid)>> _starts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _epochLock = new();
+    private DateTime _epochStart = DateTime.MinValue;
+    private int _epochPaidRuns;
+    private readonly HashSet<string> _epochFreeUsed = new(StringComparer.OrdinalIgnoreCase);
 
-    public double ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime)
+    /// <summary>Start of the consensus epoch containing <paramref name="utc"/>: from the daily window (22:55 UTC) to the next one.</summary>
+    public static DateTime ConsensusEpochStart(DateTime utc)
     {
-        if (string.IsNullOrEmpty(originId) || IsSelf(originId)) return 0;
-        var now = DateTime.UtcNow;
-        if (!_seenRuns.TryAdd(runKey, now)) return 0;   // this run is already counted
-        foreach (var old in _seenRuns.Where(kv => now - kv.Value > TimeSpan.FromDays(2)).Select(kv => kv.Key).ToList()) _seenRuns.TryRemove(old, out _);
+        var start = utc.Date.AddHours(P2PModule.Services.Maintenance.ConsensusInitiatorHostedService.TargetScheduledHourUtc).AddMinutes(-5);
+        return utc >= start ? start : start.AddDays(-1);
+    }
 
+    public ConsensusStartCharge ChargeConsensusStart(string originId, string runKey, DateTime startedUtc, bool onTime)
+    {
+        if (string.IsNullOrEmpty(originId) || IsSelf(originId)) return new ConsensusStartCharge(true, 0, 0);
+        var now = DateTime.UtcNow;
         var cfg = _settings.CurrentValue;
-        var window = TimeSpan.FromHours(Math.Max(1, cfg.ExtraStartWindowHours));
-        var list = _starts.GetOrAdd(originId, _ => new List<(DateTime, bool)>());
+        var epoch = ConsensusEpochStart(now);
+
         double price;
         int paidBefore;
-        lock (list)
+        lock (_epochLock)
         {
-            list.RemoveAll(s => now - s.At > TimeSpan.FromDays(2) && now - s.At > window);
-            bool freeUsedToday = list.Any(s => !s.Paid && s.At.Date == startedUtc.Date);
-            if (onTime && !freeUsedToday)
+            if (_seenRuns.ContainsKey(runKey)) return new ConsensusStartCharge(true, 0, -1);   // this run is already counted
+            foreach (var old in _seenRuns.Where(kv => now - kv.Value > TimeSpan.FromDays(2)).Select(kv => kv.Key).ToList()) _seenRuns.TryRemove(old, out _);
+            if (epoch != _epochStart) { _epochStart = epoch; _epochPaidRuns = 0; _epochFreeUsed.Clear(); }
+
+            // The scheduled run: free, once per starter per epoch (scheduled starts of several nodes merge into one run)
+            if (onTime && ConsensusEpochStart(startedUtc) == epoch && !_epochFreeUsed.Contains(originId))
             {
-                list.Add((startedUtc, false));
-                return 0;
+                _epochFreeUsed.Add(originId);
+                _seenRuns[runKey] = now;
+                return new ConsensusStartCharge(true, 0, 0);
             }
-            paidBefore = list.Count(s => s.Paid && now - s.At <= window);
-            list.Add((startedUtc, true));
-            price = Math.Min(Math.Max(1, cfg.TrapdoorWeight), Math.Max(0, cfg.ExtraStartBasePrice) * Math.Pow(2, paidBefore));
+
+            // Any other run: the price doubles with every extra run anybody started this epoch
+            paidBefore = _epochPaidRuns;
+            price = Math.Max(0.1, cfg.ExtraStartBasePrice) * Math.Pow(2, Math.Min(30, paidBefore));
+
+            // The starter must be able to pay: after paying it must still be at or above the probation line here
+            var st = _peerTracker.GetPeerIndex(originId);
+            double afterIfPaid;
+            if (st == null) afterIfPaid = Opinion(0, price).Rating;
+            else lock (st)
+            {
+                DecayLocked(st, now);
+                st.EvidenceIndirect += price;
+                afterIfPaid = OpinionLocked(originId, st, true).Rating;
+                st.EvidenceIndirect -= price;
+            }
+            if (afterIfPaid < cfg.ProbationThreshold)
+            {
+                Log(originId, "ExtraConsensusStartRefused", $"tried to start an extra consensus run it cannot pay for (price {price:0.##}, run {paidBefore + 1} this epoch, rating would fall to {afterIfPaid:0.#})",
+                    null, 0, 0, afterIfPaid, afterIfPaid);
+                return new ConsensusStartCharge(false, price, paidBefore + 1);
+            }
+            _seenRuns[runKey] = now;
+            _epochPaidRuns++;
         }
-        if (price <= 0) return 0;
 
         double before = 0, after = 0;
         _peerTracker.UpdateEvidence(originId, st =>
@@ -458,9 +490,9 @@ public class RatingService : IRatingService
             after = OpinionLocked(originId, st, true).Rating;
             return after;
         });
-        Log(originId, "ExtraConsensusStart", $"started an extra consensus run ({paidBefore + 1} in {cfg.ExtraStartWindowHours:0} h{(onTime ? ", in the daily window but not the first today" : ", outside the daily window")})",
+        Log(originId, "ExtraConsensusStart", $"started an extra consensus run (run {paidBefore + 1} beyond the scheduled one this epoch{(onTime ? ", in the daily window but not its first" : ", outside the daily window")})",
             null, 0, price, before, after);
-        return price;
+        return new ConsensusStartCharge(true, price, paidBefore + 1);
     }
 
     public double GetConsensusWeight(string nodeId)
@@ -692,3 +724,6 @@ public class RatingService : IRatingService
         _journal.Write(nodeId, kind, reason, from, dFor, dAgainst, before, after, GetOpinion(nodeId));
     }
 }
+
+/// <summary>Outcome of a consensus start: whether the run may go on here, what its starter paid (or would have to), which extra run of the epoch it is (0 = free, -1 = already counted).</summary>
+public readonly record struct ConsensusStartCharge(bool Allowed, double Price, int ExtraRunNumber);

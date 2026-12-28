@@ -62,12 +62,8 @@
         <input type="number" id="Rating_ReportExchangeMinutes" name="Rating.ReportExchangeMinutes" value="@Model.Rating.ReportExchangeMinutes" step="1" />
     </div>
     <div class="f">
-        <div><label for="Rating_ExtraStartBasePrice">Extra consensus start price</label> <span class="tip" tabindex="0" data-tip="A consensus beyond the free daily one (23:00 UTC) costs its starter this much evidence against it, doubling with every further start within the counting window (0.5, 1, 2, 4 …)."></span></div>
+        <div><label for="Rating_ExtraStartBasePrice">Extra consensus start price</label> <span class="tip" tabindex="0" data-tip="A consensus beyond the scheduled daily one (23:00 UTC) costs its starter this much evidence against it, doubling with every extra run anybody started since the last daily window (2, 4, 8 …). A starter that would drop below the probation line by paying is refused."></span></div>
         <input type="number" id="Rating_ExtraStartBasePrice" name="Rating.ExtraStartBasePrice" value="@Model.Rating.ExtraStartBasePrice" step="0.1" />
-    </div>
-    <div class="f">
-        <div><label for="Rating_ExtraStartWindowHours">Extra starts counted over, h</label> <span class="tip" tabindex="0" data-tip="How far back a node's extra consensus starts are counted for the doubling price."></span></div>
-        <input type="number" id="Rating_ExtraStartWindowHours" name="Rating.ExtraStartWindowHours" value="@Model.Rating.ExtraStartWindowHours" step="1" />
     </div>
     <div class="f">
         <div><label for="Rating_KeepFullJournal">Keep full rating journal</label> <span class="tip" tabindex="0" data-tip="Keep every rating change for all days (test bench). Off: only today in detail, past days as snapshots."></span></div>

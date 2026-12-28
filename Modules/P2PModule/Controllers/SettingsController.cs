@@ -376,7 +376,6 @@ public class SettingsController : Controller
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrustChainMaxHops)}", model.TrustChainMaxHops);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ReportExchangeMinutes)}", model.ReportExchangeMinutes);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ExtraStartBasePrice)}", model.ExtraStartBasePrice);
-        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ExtraStartWindowHours)}", model.ExtraStartWindowHours);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.KeepFullJournal)}", model.KeepFullJournal);
     }
 

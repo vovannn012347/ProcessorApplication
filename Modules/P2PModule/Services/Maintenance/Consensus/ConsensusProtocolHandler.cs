@@ -526,10 +526,17 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             return "REFUSED";
         }
 
-        // Runs beyond the free daily one cost their starter, more the more often it starts (once per run)
-        var scheduled = DateTime.UtcNow.Date.AddHours(ConsensusInitiatorHostedService.TargetScheduledHourUtc);
+        // Runs beyond the scheduled daily one cost their starter; the price doubles with every extra run anybody
+        // started this epoch, and a starter that cannot pay it (would fall below the probation line) is refused
+        var scheduled = ticket.StartedUtc.Date.AddHours(ConsensusInitiatorHostedService.TargetScheduledHourUtc);
         bool onTime = ticket.StartedUtc >= scheduled.AddMinutes(-5) && ticket.StartedUtc < scheduled.AddHours(1);
-        _ratingService.ChargeConsensusStart(ticket.Origin, ticket.Key, ticket.StartedUtc, onTime);
+        var charge = _ratingService.ChargeConsensusStart(ticket.Origin, ticket.Key, ticket.StartedUtc, onTime);
+        if (!charge.Allowed)
+        {
+            _logger.LogInformation("[Consensus Protocol] Start ping for a run started by {Origin} (via {Sender}) refused: it cannot pay {Price:0.##} for extra run {N} this epoch.",
+                ticket.Origin, senderNodeId, charge.Price, charge.ExtraRunNumber);
+            return "REFUSED";
+        }
 
         var session = _sessionManager.GetActiveSession();
 

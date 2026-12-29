@@ -387,7 +387,9 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
 
         if (cacheIndex.LastIndexEpoch != SavedIndex?.TodayIndex || identityChanged)
         {
-            cacheIndex.LastIndexEpoch = SavedIndex?.TodayIndex ?? P2PTime.UtcNow.ToString("yyyy-MM-dd");
+            // The day the identity was signed (as the other overload does): the saved index's "today" can lag days
+            // behind, and a newer identity written into an older day's partition breaks every check "of that day"
+            cacheIndex.LastIndexEpoch = cache.Identity.SignatureTime.ToString("yyyy-MM-dd");
 
             _archiveStore.UpdateHistoricalPeer(cacheIndex.LastIndexEpoch, identity.NodeId, cache);
         }

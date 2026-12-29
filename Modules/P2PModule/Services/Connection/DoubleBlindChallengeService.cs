@@ -254,7 +254,9 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             string chosenDay = inDays[i];
             var peer = _archiveStore.GetHistoricalPeer(chosenDay, proverNodeId);
 
-            if (peer != null)
+            // Only a record whose identity was signed that day carries the prover's key of that day: a record "of
+            // that day" can hold an older (pre-rotation) or newer identity, and the prover would then rightly fail
+            if (peer?.Identity?.PublicEncryptionKey?.Length > 0 && peer.Identity.SignatureTime.ToString("yyyy-MM-dd") == chosenDay)
             {
                 byte[] filledNonce = new byte[32];
                 RandomNumberGenerator.Fill(filledNonce);
@@ -276,7 +278,9 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             string chosenDay = inDays[i];
             var peer = _archiveStore.GetHistoricalPeer(chosenDay, proverNodeId);
 
-            if (peer != null)
+            // Only a record whose identity was signed that day carries the prover's key of that day: a record "of
+            // that day" can hold an older (pre-rotation) or newer identity, and the prover would then rightly fail
+            if (peer?.Identity?.PublicEncryptionKey?.Length > 0 && peer.Identity.SignatureTime.ToString("yyyy-MM-dd") == chosenDay)
             {
                 byte[] filledNonce = new byte[32];
                 RandomNumberGenerator.Fill(filledNonce);
@@ -592,6 +596,8 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 : null;
             if (matched == null)
                 _logger.LogWarning("[Challenge Engine] Responder omitted expected envelope result. Day: {Key}", expectation.Key);
+            else if (matched == false)
+                _logger.LogWarning("[Challenge Engine] Responder {NodeId} decrypted the envelope for {Day} wrongly.", session.PeerNodeId, expectation.Key);
             CountCheck(session, isToday, matched, ref todayOk);
         }
 
@@ -693,6 +699,8 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 : null;
             if (matched == null)
                 _logger.LogWarning("[Challenge Engine] Initiator omitted expected envelope result. Day: {Key}", expectation.Key);
+            else if (matched == false)
+                _logger.LogWarning("[Challenge Engine] Initiator {NodeId} decrypted the envelope for {Day} wrongly.", session.PeerNodeId, expectation.Key);
             CountCheck(session, isToday, matched, ref todayOk);
         }
 

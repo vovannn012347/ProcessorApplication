@@ -791,11 +791,11 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             ? (double)(session.PassedChallenges - session.FailedChallenges) / historicalChecks
             : 0;
 
-        // Only checks that decided something count against the peer: a day we could not check (our record of it
-        // carries a key from before a rotation, or the peer has no key for it) is no evidence either way. Before,
-        // all-unknown gave confidence 0, which failed the handshake and charged the peer.
+        // Each side asks only about days it has seen the other node, and answers only for days it holds a key for;
+        // a day nobody could check (our record of it carries a key from before a rotation, or the peer has no key
+        // for it) is no evidence either way. The handshake fails only when more checks came out wrong than right.
         int decided = session.PassedChallenges + session.FailedChallenges;
-        session.Mismatch = !todayOk || (decided > 0 && session.PassedChallenges <= session.FailedChallenges);
+        session.Mismatch = !todayOk || session.FailedChallenges > session.PassedChallenges;
 
         if (todayOk && decided == 0)
         {

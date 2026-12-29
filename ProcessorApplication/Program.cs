@@ -111,6 +111,9 @@ foreach (var m in modules)
 // module's stored settings, all added above)
 var plugins = PluginLoader.Load(modules, builder.Configuration, builder.Environment.EnvironmentName, AppContext.BaseDirectory);
 builder.Services.AddSingleton(plugins);
+// every module lifecycle call below goes through this: the module, then each of its plugins
+var lifecycle = new ModuleLifecycle(plugins);
+builder.Services.AddSingleton(lifecycle);
 
 
 // core services
@@ -224,7 +227,7 @@ foreach (var m in modules)
 
 
     // Statically harvest advertised capabilities from the module descriptor
-    var capabilities = m.ListAdvertisedCapabilities();
+    var capabilities = lifecycle.ListAdvertisedCapabilities(m);
     if (capabilities != null)
     {
         foreach (var cap in capabilities)
@@ -236,21 +239,8 @@ foreach (var m in modules)
         }
     }
 
-    m.ConfigureServices(builder.Services, builder.Configuration.GetSection(m.ModuleId));
-
-    // the module's plugins right after it: what they register replaces the module's own registrations
-    foreach (var p in plugins.ForModule(m.ModuleId).ToList())
-    {
-        PluginLoader.Run(p, "ConfigureServices", () =>
-        {
-            mvcBuilder.AddApplicationPart(p.Assembly!);
-            if (p.ViewsAssembly != null)
-                mvcBuilder.ConfigureApplicationPartManager(apm => apm.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.CompiledRazorAssemblyPart(p.ViewsAssembly)));
-            p.Instance!.ConfigureServices(builder.Services,
-                builder.Configuration.GetSection(PluginLoader.SectionKey(m.ModuleId, p.Id)),
-                builder.Configuration.GetSection(m.ModuleId));
-        });
-    }
+    // the module, then its plugins: what they register replaces the module's own registrations
+    lifecycle.ConfigureServices(m, builder.Services, builder.Configuration, mvcBuilder);
 }
 
 // Register the strongly-typed AdvertisedCapabilitiesRegistry container as a Singleton
@@ -266,8 +256,7 @@ var moduleInstances = app.Services.GetServices<IModule>();
 
 foreach (var m in moduleInstances)
 {
-    m.PrestartInit(app);
-    foreach (var p in plugins.ForModule(m.ModuleId).ToList()) PluginLoader.Run(p, "PrestartInit", () => p.Instance!.PrestartInit(app));
+    lifecycle.PrestartInit(m, app);
 }
 
 await ConfigurationBootstrapper.SeedAsync(app, moduleInstances);
@@ -314,8 +303,7 @@ app.UseSession();
 // 3. MODULE ISOLATION (Static Files & Isolated Config only)
 foreach (var m in moduleInstances)
 {
-    m.Configure(app, app.Environment);
-    foreach (var p in plugins.ForModule(m.ModuleId).ToList()) PluginLoader.Run(p, "Configure", () => p.Instance!.Configure(app, app.Environment));
+    lifecycle.Configure(m, app, app.Environment);
 }
 
 // 4. GLOBAL ROUTING (The Single Source of Truth)
@@ -336,8 +324,7 @@ app.UseEndpoints(endpoints =>
 
     foreach(var module in modules)
     {
-        module.ConfigureEndpoints(endpoints);
-        foreach (var p in plugins.ForModule(module.ModuleId).ToList()) PluginLoader.Run(p, "ConfigureEndpoints", () => p.Instance!.ConfigureEndpoints(endpoints));
+        lifecycle.ConfigureEndpoints(module, endpoints);
     }
 });
 

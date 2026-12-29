@@ -67,5 +67,12 @@ public interface IModule: ICapabilityProvider
     /// </summary>
     /// <param name="host">source for services collection</param>
     void PrestartInit(IHost host);
+
+    /// <summary>
+    /// Plugins compiled into the module itself. Like plugins in their own folder they are off unless enabled
+    /// (&lt;ModuleId&gt;:Plugins:&lt;PluginId&gt;:Enabled), and the host runs each of them right after every lifecycle call
+    /// of the module (see <see cref="Plugins.ModuleLifecycle"/>); the module does not call them itself.
+    /// </summary>
+    IEnumerable<Plugins.IModulePlugin> GetBuiltInPlugins() => Array.Empty<Plugins.IModulePlugin>();
 }
     

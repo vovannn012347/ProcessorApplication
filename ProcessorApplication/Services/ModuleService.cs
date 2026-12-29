@@ -10,13 +10,13 @@ public class ModuleService : IModuleService
 {
 
     private readonly IEnumerable<IModule> _modules;
-    private readonly ProcessorApplication.Infrastructure.Plugins.PluginRegistry? _plugins;
+    private readonly ProcessorApplication.Infrastructure.Plugins.ModuleLifecycle? _lifecycle;
 
     public ModuleService(
         IEnumerable<IModule> modules, IServiceProvider services)
     {
         _modules = modules;
-        _plugins = services.GetService<ProcessorApplication.Infrastructure.Plugins.PluginRegistry>();
+        _lifecycle = services.GetService<ProcessorApplication.Infrastructure.Plugins.ModuleLifecycle>();
     }
 
     // Gets the list of modules for the TOP NAVBAR
@@ -35,15 +35,7 @@ public class ModuleService : IModuleService
     {
         var module = _modules.FirstOrDefault(m => string.Equals(m.ModuleId, moduleId, StringComparison.OrdinalIgnoreCase));
         // Pass the container down to the module
-        var items = module?.GetMenuItems(services)?.ToList() ?? new ();
-        if (module != null && _plugins != null)
-        {
-            foreach (var p in _plugins.ForModule(module.ModuleId))
-            {
-                try { items.AddRange(p.Instance!.GetMenuItems(services) ?? Array.Empty<MenuItemViewModel>()); }
-                catch (Exception ex) { Console.WriteLine($"[Plugins] {p.Id}: GetMenuItems failed: {ex.Message}"); }
-            }
-        }
-        return items;
+        if (module == null) return new();
+        return _lifecycle != null ? _lifecycle.GetMenuItems(module, services) : module.GetMenuItems(services)?.ToList() ?? new();
     }
 }

@@ -31,6 +31,13 @@ public interface IModulePlugin
 
     /// <summary>View components shown in named places of the pages (see <see cref="PluginSlots"/>).</summary>
     IEnumerable<PluginSlotContribution> GetUiContributions() => Array.Empty<PluginSlotContribution>();
+
+    /// <summary>Roles the plugin adds (created like the module's own).</summary>
+    IEnumerable<string> GetDefinedRoles() => Array.Empty<string>();
+    /// <summary>Capabilities the plugin adds to what the node advertises.</summary>
+    IEnumerable<string> ListAdvertisedCapabilities() => Array.Empty<string>();
+    /// <summary>For a plugin built into its module (no plugin.json): the only environments it may run in; empty = any.</summary>
+    IEnumerable<string> Environments => Array.Empty<string>();
 }
 
 /// <summary>A view component (by name, from the plugin's assembly) rendered in a named slot; lower Order first.</summary>

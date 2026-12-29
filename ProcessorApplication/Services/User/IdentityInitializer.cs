@@ -46,9 +46,10 @@ public class IdentityInitializer : BackgroundService
 
         _logger.LogInformation("checking roles");
 
+        var lifecycle = _sp.GetService<ProcessorApplication.Infrastructure.Plugins.ModuleLifecycle>();
         foreach (var module in _modules)
         {
-            foreach (var roleName in module.GetDefinedRoles())
+            foreach (var roleName in lifecycle?.GetDefinedRoles(module) ?? module.GetDefinedRoles())
             {
                 if (!await roleManager.RoleExistsAsync(roleName))
                 {

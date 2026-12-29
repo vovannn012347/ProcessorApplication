@@ -14,6 +14,8 @@ public class PluginInfo
     public string? Version { get; set; }
     public string HostModule { get; init; } = string.Empty;
     public string Folder { get; init; } = string.Empty;
+    /// <summary>Compiled into its module (IModule.GetBuiltInPlugins), no plugin.json.</summary>
+    public bool BuiltIn { get; init; }
     public string? DllPath { get; set; }
     public string? Sha256 { get; set; }
     public bool PinnedHash { get; set; }
@@ -66,6 +68,42 @@ public static class PluginLoader
         var result = new List<PluginInfo>();
         var modulesPath = Path.Combine(basePath, "Modules");
         var byId = modules.ToDictionary(m => m.ModuleId, StringComparer.OrdinalIgnoreCase);
+
+        // Plugins built into the modules: same rules, minus the manifest and the DLL
+        foreach (var module in byId.Values)
+        {
+            IEnumerable<IModulePlugin> builtIn;
+            try { builtIn = module.GetBuiltInPlugins()?.ToList() ?? new List<IModulePlugin>(); }
+            catch (Exception ex) { Console.WriteLine($"[Plugins] {module.ModuleId}: GetBuiltInPlugins failed: {ex.Message}"); continue; }
+            foreach (var instance in builtIn)
+            {
+                var info = new PluginInfo
+                {
+                    Id = instance.PluginId, Name = instance.Name, Version = instance.Version?.ToString(), HostModule = module.ModuleId,
+                    Folder = $"(built into {module.ModuleId})", BuiltIn = true, Environments = instance.Environments?.ToList() ?? new(),
+                    DllPath = module.GetType().Assembly.Location, Assembly = module.GetType().Assembly,
+                };
+                result.Add(info);
+                try
+                {
+                    var section = config.GetSection(SectionKey(module.ModuleId, instance.PluginId));
+                    if (info.Environments.Count > 0 && !info.Environments.Contains(environmentName, StringComparer.OrdinalIgnoreCase))
+                    { info.State = PluginState.Refused; info.Reason = $"only for environment(s) {string.Join(", ", info.Environments)}; this is '{environmentName}'"; }
+                    else if (!section.GetValue("Enabled", false))
+                    { info.State = PluginState.Disabled; info.Reason = $"not enabled ({SectionKey(module.ModuleId, instance.PluginId)}:Enabled)"; }
+                    else
+                    {
+                        info.Instance = instance;
+                        info.Slots.AddRange(PluginRegistry.SafeContributions(info).Select(c => c.Slot).Distinct());
+                        info.State = PluginState.Loaded;
+                        info.Reason = "enabled (built in)";
+                    }
+                }
+                catch (Exception ex) { info.State = PluginState.Failed; info.Reason = ex.GetBaseException().Message; }
+                Console.WriteLine($"[Plugins] '{info.Id}' built into {info.HostModule}: {info.State} - {info.Reason}");
+            }
+        }
+
         if (!Directory.Exists(modulesPath)) return new PluginRegistry(result);
 
         var manifests = new List<string>();

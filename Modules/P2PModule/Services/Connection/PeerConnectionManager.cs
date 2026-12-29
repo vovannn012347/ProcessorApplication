@@ -709,7 +709,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                 long offsetVal = t4 - t1; // direct calculation (receiverReceivedUtc - senderSendUtc)
 
                 conn.UpdateOffset(offsetVal);
-                _logger.LogInformation("[P2P Sync] TimeSync offset received from {NodeId}: {Offset}ms. Consolidated network offset: {Consolidated}ms", nodeId, offsetVal, conn.ClockOffsetMs);
+                _logger.LogDebug("[P2P Sync] TimeSync offset received from {NodeId}: {Offset}ms. Consolidated network offset: {Consolidated}ms", nodeId, offsetVal, conn.ClockOffsetMs);
 
                 var peerNode = _peerTracker.GetPeer(nodeId);
                 if (peerNode != null && peerNode.ClockOffsetMs != conn.ClockOffsetMs)

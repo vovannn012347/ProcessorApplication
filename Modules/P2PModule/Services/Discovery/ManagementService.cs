@@ -266,7 +266,11 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                 _wakeUpWaitingLogged = false;
             }
 
-            var untried = activeConnections.Where(c => !_wakeUpTriedConnections.Contains(WakeUpKey(c))).ToList();
+            // Only links whose control channel is open: one still opening would fail as OFFLINE and roll the staging
+            // back; it is not marked as asked, so the next check takes it once its channel is up
+            var untried = activeConnections.Where(c => !_wakeUpTriedConnections.Contains(WakeUpKey(c)) &&
+                c.DataChannels.TryGetValue(PeerConnectionManager.ControlChannel, out var control) &&
+                control.readyState == SIPSorcery.Net.RTCDataChannelState.open).ToList();
 
             // Trackers first; other peers (best trust first) once no untried tracker is left
             var untriedTrackers = untried.Where(c =>
@@ -489,6 +493,15 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         {
             if (activeConn.PeerConnection.connectionState == SIPSorcery.Net.RTCPeerConnectionState.connected)
             {
+                // A fresh link whose control channel is still opening has nothing to answer a ping on yet:
+                // skip this beat instead of logging a failed ping (the next one finds the channel open)
+                if (DateTime.UtcNow - activeConn.ConnectedAt < TimeSpan.FromSeconds(15) &&
+                    (!activeConn.DataChannels.TryGetValue(PeerConnectionManager.ControlChannel, out var openingChannel) ||
+                     openingChannel.readyState != SIPSorcery.Net.RTCDataChannelState.open))
+                {
+                    return true;
+                }
+
                 var started = DateTime.UtcNow;
                 var result = await _p2pRouter.SendRequestAsync(nodeId, "Ping", "{}", new RouteSettings { Timeout = TimeSpan.FromSeconds(timeoutSeconds) });
                 if (result.IsSuccess)

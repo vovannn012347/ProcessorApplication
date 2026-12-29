@@ -41,7 +41,10 @@ public class DbConfigurationProvider : ConfigurationProvider, IDbConfigurationPr
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error loading configuration from DB: {ex.Message}");
+            // On a node's first start the database has no tables yet (they are created right after); nothing is wrong then
+            Console.WriteLine(ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase)
+                ? "Settings database not created yet (first start): using the settings files until it is."
+                : $"Error loading configuration from DB: {ex.Message}");
             Data = new Dictionary<string, string>();
         }
     }

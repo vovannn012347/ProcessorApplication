@@ -738,6 +738,22 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 peerNodeId, day, recorded.SignatureTime.ToString("yyyy-MM-dd"));
             return null;
         }
+        if (!ok && !isToday && DateTime.TryParse(day, out var dayDate))
+        {
+            // The peer may not have rotated on that day (it signs a day without a key of its own with the newest
+            // earlier key): a signature that verifies against one of its keys from the week before is not a failure
+            for (int back = 1; back <= 7; back++)
+            {
+                var earlier = _archiveStore.GetHistoricalPeer(dayDate.AddDays(-back).ToString("yyyy-MM-dd"), peerNodeId)?.Identity;
+                if (earlier?.PublicVerifyKey?.Length > 0 && SafeTestSignature(signed, earlier.PublicVerifyKey, envelope.Signature))
+                {
+                    _logger.LogInformation("[Handshake Security] {NodeId}: signature for {Day} is made with its key of an earlier day; that check is not counted.", peerNodeId, day);
+                    return null;
+                }
+            }
+            _logger.LogWarning("[Handshake Security] {NodeId}: signature for {Day} does not verify against our record of that day (key from {KeyDay}).",
+                peerNodeId, day, recorded?.SignatureTime.ToString("yyyy-MM-dd"));
+        }
         return ok;
     }
 

@@ -297,21 +297,20 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
     /// Derives daily rotating EC public/private keys using HMAC-SHA256 from the master seed and the cryptographic hash chain.
     /// The NodeId is NEVER modified or reset during this call.
     /// </summary>
-    private int _rotating;
+    private readonly object _rotateLock = new();
 
     public void EnsureKeysForToday()
     {
         if (_dailySignatureKey.Length == 0) return;                       // identity not loaded yet
         if (_lastSaveTime.Date >= P2PTime.UtcNow.Date) return;
-        if (Interlocked.Exchange(ref _rotating, 1) == 1) return;
-        try
+        // Callers wait for a rotation in progress: returning early handed out the old key with today's time on it
+        lock (_rotateLock)
         {
             if (_lastSaveTime.Date >= P2PTime.UtcNow.Date) return;
             _logger.LogInformation("[Identity] Day changed ({Old} -> {New}): rotating the daily keys.",
                 _lastSaveTime.ToString("yyyy-MM-dd"), P2PTime.UtcNow.ToString("yyyy-MM-dd"));
             UpdateDailyKeys(forceUpdate: true);
         }
-        finally { Interlocked.Exchange(ref _rotating, 0); }
     }
 
     public void UpdateDailyKeys(bool forceUpdate = false)

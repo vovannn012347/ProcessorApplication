@@ -19,6 +19,11 @@ public class PluginInfo
     public string? DllPath { get; set; }
     public string? Sha256 { get; set; }
     public bool PinnedHash { get; set; }
+    /// <summary>Host versions the plugin works with, as shown (e.g. "P2P 1.0.0.0..1.0").</summary>
+    public string? HostRange { get; set; }
+    public string? HostVersion { get; set; }
+    /// <summary>Loaded although the host version is outside the plugin's range (ForceLoad).</summary>
+    public bool Forced { get; set; }
     public PluginState State { get; set; }
     public string Reason { get; set; } = string.Empty;
     public List<string> Environments { get; init; } = new();
@@ -91,12 +96,13 @@ public static class PluginLoader
                     { info.State = PluginState.Refused; info.Reason = $"only for environment(s) {string.Join(", ", info.Environments)}; this is '{environmentName}'"; }
                     else if (!section.GetValue("Enabled", false))
                     { info.State = PluginState.Disabled; info.Reason = $"not enabled ({SectionKey(module.ModuleId, instance.PluginId)}:Enabled)"; }
+                    else if (!CheckHost(info, module, SafeHost(instance), null, null, section)) { }
                     else
                     {
                         info.Instance = instance;
                         info.Slots.AddRange(PluginRegistry.SafeContributions(info).Select(c => c.Slot).Distinct());
                         info.State = PluginState.Loaded;
-                        info.Reason = "enabled (built in)";
+                        info.Reason = info.Forced ? info.Reason : "enabled (built in)";
                     }
                 }
                 catch (Exception ex) { info.State = PluginState.Failed; info.Reason = ex.GetBaseException().Message; }
@@ -134,7 +140,7 @@ public static class PluginLoader
             catch (Exception ex) { info.State = PluginState.Failed; info.Reason = ex.GetBaseException().Message; }
 
             Console.WriteLine(info.State == PluginState.Loaded
-                ? $"[Plugins] Loaded '{info.Id}' v{info.Version} for {info.HostModule} ({Path.GetFileName(info.DllPath)}, sha256 {info.Sha256?[..12]}…{(info.PinnedHash ? ", pinned" : "")})."
+                ? $"[Plugins] Loaded '{info.Id}' v{info.Version} for {info.HostModule} {info.HostVersion} (works with {info.HostRange}{(info.Forced ? ", FORCED" : "")}; {Path.GetFileName(info.DllPath)}, sha256 {info.Sha256?[..12]}…{(info.PinnedHash ? ", pinned" : "")})."
                 : $"[Plugins] '{info.Id}' for {info.HostModule}: {info.State} - {info.Reason}");
         }
         return new PluginRegistry(result);
@@ -144,9 +150,6 @@ public static class PluginLoader
     {
         if (!modules.TryGetValue(m.HostModule, out var host))
         { info.State = PluginState.Refused; info.Reason = $"host module '{m.HostModule}' is not loaded"; return; }
-
-        if (Version.TryParse(m.MinHostVersion, out var min) && host.Version != null && host.Version < min)
-        { info.State = PluginState.Refused; info.Reason = $"needs {m.HostModule} >= {min}, found {host.Version}"; return; }
 
         if (info.Environments.Count > 0 && !info.Environments.Contains(env, StringComparer.OrdinalIgnoreCase))
         { info.State = PluginState.Refused; info.Reason = $"only for environment(s) {string.Join(", ", info.Environments)}; this is '{env}'"; return; }
@@ -184,12 +187,67 @@ public static class PluginLoader
         if (!string.Equals(instance.PluginId, m.Id, StringComparison.OrdinalIgnoreCase))
         { info.State = PluginState.Failed; info.Reason = $"plugin.json says '{m.Id}' but the DLL's plugin is '{instance.PluginId}'"; return; }
 
+        // The parent module: plugin.json and the plugin itself must name the same one, in a version it works with
+        var declared = SafeHost(instance);
+        if (declared != null && !string.IsNullOrEmpty(declared.ModuleId) && !string.Equals(declared.ModuleId, m.HostModule, StringComparison.OrdinalIgnoreCase))
+        { info.State = PluginState.Failed; info.Reason = $"plugin.json says host '{m.HostModule}' but the plugin's Host is '{declared.ModuleId}'"; return; }
+        if (!CheckHost(info, host, declared, m.MinHostVersion, m.MaxHostVersion, section)) return;
+
         info.Instance = instance;
         info.Name ??= instance.Name;
         info.Version = instance.Version?.ToString() ?? info.Version;
         info.Slots.AddRange(PluginRegistry.SafeContributions(info).Select(c => c.Slot).Distinct());
         info.State = PluginState.Loaded;
-        info.Reason = "enabled";
+        if (!info.Forced) info.Reason = "enabled";
+    }
+
+    private static Common.Models.ModuleDependency? SafeHost(IModulePlugin p)
+    {
+        try { return p.Host; } catch { return null; }
+    }
+
+    /// <summary>
+    /// Checks the host module's version against the plugin's range (plugin.json first, then the plugin's Host).
+    /// Outside the range: Refused, unless &lt;Host&gt;:Plugins:&lt;Id&gt;:ForceLoad is true - then it loads, marked Forced.
+    /// </summary>
+    private static bool CheckHost(PluginInfo info, IModule host, Common.Models.ModuleDependency? declared, string? minText, string? maxText, IConfigurationSection section)
+    {
+        if (declared != null && !string.IsNullOrEmpty(declared.ModuleId) && !string.Equals(declared.ModuleId, host.ModuleId, StringComparison.OrdinalIgnoreCase))
+        { info.State = PluginState.Failed; info.Reason = $"the plugin's Host is '{declared.ModuleId}', not '{host.ModuleId}'"; return false; }
+
+        var min = Version.TryParse(minText, out var mn) ? mn : declared?.MinVersion;
+        var max = Version.TryParse(maxText, out var mx) ? mx : declared?.MaxVersion;
+        var actual = host.Version;
+        info.HostVersion = actual?.ToString();
+        info.HostRange = $"{host.ModuleId} {(min == null && max == null ? "any" : $"{min?.ToString() ?? "*"}..{max?.ToString() ?? "*"}")}";
+        if (actual == null) return true;
+
+        string? problem = null;
+        if (min != null && actual < min) problem = $"needs {host.ModuleId} >= {min}, found {actual}";
+        else if (max != null && Above(actual, max)) problem = $"made for {host.ModuleId} up to {max}, found {actual}";
+        if (problem == null) return true;
+
+        if (section.GetValue("ForceLoad", false))
+        {
+            info.Forced = true;
+            info.Reason = $"FORCED: {problem} ({section.Path}:ForceLoad)";
+            Console.WriteLine($"[Plugins] '{info.Id}': {problem} - loading anyway because {section.Path}:ForceLoad is set.");
+            return true;
+        }
+        info.State = PluginState.Refused;
+        info.Reason = $"{problem}; set {section.Path}:ForceLoad = true to load it anyway";
+        return false;
+    }
+
+    /// <summary>actual > max, comparing only the parts max gives (max 1.0 = any 1.0.x.x is still within).</summary>
+    internal static bool Above(Version actual, Version max)
+    {
+        if (actual.Major != max.Major) return actual.Major > max.Major;
+        if (actual.Minor != max.Minor) return actual.Minor > max.Minor;
+        if (max.Build < 0) return false;
+        if (Math.Max(0, actual.Build) != max.Build) return Math.Max(0, actual.Build) > max.Build;
+        if (max.Revision < 0) return false;
+        return Math.Max(0, actual.Revision) > max.Revision;
     }
 
     private static string? FindDll(string folder, PluginManifest m)

@@ -1,4 +1,5 @@
 using Common.Interfaces.Menu;
+using Common.Models;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,10 @@ public class HistoryFakerPlugin : IModulePlugin
     public string PluginId => "HistoryFaker";
     public string Name => "History faker (test bench)";
     public Version Version => new(1, 0, 0, 0);
+
+    /// <summary>Parent: the P2P module, any 1.0.x.x (it hooks into P2PTime and the rating service). A newer P2P refuses
+    /// the plugin until it is checked against it, or until P2P:Plugins:HistoryFaker:ForceLoad is set.</summary>
+    public ModuleDependency Host => new() { ModuleId = "P2P", MinVersion = new Version(1, 0, 0, 0), MaxVersion = new Version(1, 0) };
 
     public void ConfigureServices(IServiceCollection services, IConfiguration pluginConfig, IConfiguration moduleConfig)
     {

@@ -6,7 +6,7 @@
 <div id="plugins-wrapper">
     <p class="aux">Plugins found at startup. A plugin is off unless enabled in settings:
         <span class="mono">&lt;Module&gt;:Plugins:&lt;PluginId&gt;:Enabled = true</span> (global appsettings, the module's settings files or its stored settings);
-        an optional <span class="mono">Sha256</span> next to it pins the DLL. Changes apply after a restart. A plugin runs with the application's full rights.</p>
+        an optional <span class="mono">Sha256</span> next to it pins the DLL, and <span class="mono">ForceLoad = true</span> loads a plugin whose host module version is outside the range it was made for. Changes apply after a restart. A plugin runs with the application's full rights.</p>
     @if (Model.Count == 0)
     {
         <div class="msg">No plugins found (Modules/&lt;folder&gt;/plugin.json).</div>
@@ -14,14 +14,14 @@
     else
     {
         <table class="t">
-            <thead><tr><th>Plugin</th><th>Module</th><th>Version</th><th>State</th><th>Why</th><th>Environments</th><th>DLL / SHA-256</th><th>Slots</th></tr></thead>
+            <thead><tr><th>Plugin</th><th>Host module (needs / has)</th><th>Version</th><th>State</th><th>Why</th><th>Environments</th><th>DLL / SHA-256</th><th>Slots</th></tr></thead>
             <tbody>
             @foreach (var p in Model)
             {
                 var css = p.State switch { PluginState.Loaded => "ok", PluginState.Disabled => "aux", _ => "warn" };
                 <tr>
                     <td><b>@p.Id</b>@if (!string.IsNullOrEmpty(p.Name) && p.Name != p.Id) { <div class="aux">@p.Name</div> }</td>
-                    <td>@p.HostModule</td>
+                    <td>@(p.HostRange ?? p.HostModule)@if (p.HostVersion != null) { <div class="aux">has @p.HostVersion@(p.Forced ? " (forced)" : "")</div> }</td>
                     <td>@p.Version</td>
                     <td><span class="msg @css">@p.State</span></td>
                     <td>@p.Reason</td>

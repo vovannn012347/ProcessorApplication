@@ -244,6 +244,11 @@ def admin_password(args):
     env = os.environ.get("SWARM_ADMIN_PASSWORD")
     if env:
         return env
+    if not sys.stdin.isatty():
+        # Git Bash (mintty) gives Python a pipe, not a console: the hidden prompt would not show and the
+        # command would just wait. Say so instead.
+        sys.exit("No console to ask the admin password in (Git Bash?). Run again with --admin-password <password>, "
+                 "or set SWARM_ADMIN_PASSWORD, or run this command from cmd.")
     while True:
         p1 = getpass.getpass("Admin password for every swarm node (input hidden): ")
         p2 = getpass.getpass("Again: ")

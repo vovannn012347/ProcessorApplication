@@ -94,7 +94,12 @@ public class GossipSettings
 public class RatingSettings
 {
     /// <summary>W: prior weight of uncertainty. b = r/(N+W), d = s/(N+W), u = W/(N+W).</summary>
-    public double UncertaintyWeight { get; set; } = 2;
+    public double UncertaintyWeight { get; set; } = 10;
+    /// <summary>
+    /// k: positive evidence counts as k·ln(1 + r/k), so repeated good events add less and less and a long record is
+    /// needed for a high rating. Negative evidence is not damped. 0 = off (linear).
+    /// </summary>
+    public double PositiveEvidenceLogScale { get; set; } = 10;
     /// <summary>K: evidence against added by one self-checked cryptographic proof (forgery, equivocation, relayed signed request).</summary>
     public double TrapdoorWeight { get; set; } = 20;
     /// <summary>w: evidence against a node per unproven accusation, times our belief in the accuser.</summary>

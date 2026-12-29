@@ -567,6 +567,7 @@ public class RatingService : IRatingService
             {
                 if (!_bundles.TryGetValue(via, out var bundle)) continue;
                 var viaTrust = best[via];
+                if (!MayVouch(via, viaTrust.Trust)) continue;        // no vote right: not a link in a chain either
                 foreach (var item in bundle.Items)
                 {
                     if (string.IsNullOrEmpty(item?.NodeId) || IsSelf(item.NodeId) || viaTrust.Path.Contains(item.NodeId)) continue;
@@ -657,6 +658,9 @@ public class RatingService : IRatingService
                     trustInReporter = chain.Trust;
                 }
                 if (trustInReporter.Belief <= 0) continue;
+                // Below the probation line (or denied "vote" by the access rules): its reports do not count with us.
+                // Its bundles are still relayed; other nodes judge it for themselves.
+                if (!MayVouch(reporter, trustInReporter)) continue;
 
                 var (dr, ds) = Discount(trustInReporter, rr, ss);
                 R += dr;
@@ -688,8 +692,27 @@ public class RatingService : IRatingService
     private TrustOpinion Opinion(double r, double s)
     {
         double w = W;
-        double n = Math.Max(0, r) + Math.Max(0, s) + w;
-        return new TrustOpinion(Math.Max(0, r) / n, Math.Max(0, s) / n, w / n, r, s);
+        double rp = Damp(Math.Max(0, r));
+        double n = rp + Math.Max(0, s) + w;
+        return new TrustOpinion(rp / n, Math.Max(0, s) / n, w / n, r, s);
+    }
+
+    /// <summary>Positive evidence with diminishing returns: k·ln(1 + r/k) (k = PositiveEvidenceLogScale; 0 = linear).</summary>
+    private double Damp(double r)
+    {
+        double k = _settings.CurrentValue.PositiveEvidenceLogScale;
+        return k > 0 ? k * Math.Log(1 + r / k) : r;
+    }
+
+    /// <summary>
+    /// Whether a node's word counts with us: the access rules' "vote" right, judged on the trust we computed for it
+    /// without reports (own evidence or a chain of bundles), so the check does not recurse into the rating.
+    /// </summary>
+    private bool MayVouch(string nodeId, TrustOpinion trust)
+    {
+        if (IsSelf(nodeId)) return true;
+        if (_policy != null) return _policy.Value.DecideWithRating(nodeId, AccessPurpose.Vote, trust.Rating, trust.Certainty).Allows(AccessPurpose.Vote);
+        return trust.Rating >= _settings.CurrentValue.ProbationThreshold;
     }
 
     private (double R, double S, double Trap, double Indirect) DecayedOwn(NodePersistentState st, DateTime now)

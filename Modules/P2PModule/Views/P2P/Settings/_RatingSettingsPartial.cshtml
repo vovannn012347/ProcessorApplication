@@ -6,6 +6,10 @@
         <input type="number" id="Rating_UncertaintyWeight" name="Rating.UncertaintyWeight" value="@Model.Rating.UncertaintyWeight" step="0.1" />
     </div>
     <div class="f">
+        <div><label for="Rating_PositiveEvidenceLogScale">Positive evidence damping k</label> <span class="tip" tabindex="0" data-tip="Good evidence counts as k·ln(1 + r/k): each further good event adds less. Bad evidence is not damped. 0 = off."></span></div>
+        <input type="number" id="Rating_PositiveEvidenceLogScale" name="Rating.PositiveEvidenceLogScale" value="@Model.Rating.PositiveEvidenceLogScale" step="1" min="0" />
+    </div>
+    <div class="f">
         <div><label for="Rating_TrapdoorWeight">Trapdoor weight K</label> <span class="tip" tabindex="0" data-tip="Evidence against added by one cryptographic proof this node checked itself (forgery, equivocation, relayed signed request)."></span></div>
         <input type="number" id="Rating_TrapdoorWeight" name="Rating.TrapdoorWeight" value="@Model.Rating.TrapdoorWeight" step="1" />
     </div>

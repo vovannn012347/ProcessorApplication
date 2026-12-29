@@ -35,6 +35,7 @@ public class MeshOrchestratorService : BackgroundService
     private readonly IPeerTracker _peerService;
     private readonly IConsensusStore _store;
     private readonly IRatingService _ratingService;
+    private readonly INodeIdentityService _identity;
 
     private DateTime _lastDeepMaintenanceTime = DateTime.MinValue;
     private readonly TimeSpan _deepMaintenanceInterval = TimeSpan.FromMinutes(5);
@@ -46,8 +47,10 @@ public class MeshOrchestratorService : BackgroundService
         IPeerConnectionManager connectionManager,
         IPeerTracker peerService,
         IConsensusStore store,
-        IRatingService ratingService)
+        IRatingService ratingService,
+        INodeIdentityService identity)
     {
+        _identity = identity;
         _store = store;
         _peerService = peerService;
         _management = management;
@@ -121,6 +124,7 @@ public class MeshOrchestratorService : BackgroundService
         {
             try
             {
+                _identity.EnsureKeysForToday();
                 await _management.PingNodesAsync();
             }
             catch (Exception ex)

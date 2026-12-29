@@ -328,6 +328,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
     public SignatureEnvelope? GenerateSignature(string day, byte[] incomingHash)
     {
         if (string.IsNullOrEmpty(day)) return null;
+        _identity.EnsureKeysForToday();
 
         byte[] nonce = new byte[32],
             nonceSigned = new byte[32 + incomingHash.Length];

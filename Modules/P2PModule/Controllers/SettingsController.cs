@@ -246,6 +246,8 @@ public class SettingsController : Controller
 
         if (model.UncertaintyWeight <= 0)
             ModelState.AddModelError($"Rating.{nameof(model.UncertaintyWeight)}", "The uncertainty weight W must be above 0.");
+        if (model.PositiveEvidenceLogScale < 0)
+            ModelState.AddModelError($"Rating.{nameof(model.PositiveEvidenceLogScale)}", "The damping k must be 0 (off) or above.");
         if (model.ProbationThreshold < -100 || model.ProbationThreshold > 100)
             ModelState.AddModelError($"Rating.{nameof(model.ProbationThreshold)}", "The probation line must be between -100 and 100.");
         if (model.ProbationAttemptsPer10 <= 0)
@@ -361,6 +363,7 @@ public class SettingsController : Controller
     {
         if (model == null) return;
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UncertaintyWeight)}", model.UncertaintyWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveEvidenceLogScale)}", model.PositiveEvidenceLogScale);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrapdoorWeight)}", model.TrapdoorWeight);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UnprovenAccusationWeight)}", model.UnprovenAccusationWeight);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.AccuserStake)}", model.AccuserStake);

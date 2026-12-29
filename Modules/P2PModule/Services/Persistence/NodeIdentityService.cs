@@ -69,6 +69,9 @@ public interface INodeIdentityService
     bool HasRole(string role);
     void ResetIdentity();
     void UpdateDailyKeys(bool forceUpdate = false);
+
+    /// <summary>Rotates the daily keys once the (P2PTime) day has changed since they were made. Cheap when it hasn't.</summary>
+    void EnsureKeysForToday();
     //trigger update stuffs
     void TriggerUpdate();
 
@@ -294,6 +297,23 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
     /// Derives daily rotating EC public/private keys using HMAC-SHA256 from the master seed and the cryptographic hash chain.
     /// The NodeId is NEVER modified or reset during this call.
     /// </summary>
+    private int _rotating;
+
+    public void EnsureKeysForToday()
+    {
+        if (_dailySignatureKey.Length == 0) return;                       // identity not loaded yet
+        if (_lastSaveTime.Date >= P2PTime.UtcNow.Date) return;
+        if (Interlocked.Exchange(ref _rotating, 1) == 1) return;
+        try
+        {
+            if (_lastSaveTime.Date >= P2PTime.UtcNow.Date) return;
+            _logger.LogInformation("[Identity] Day changed ({Old} -> {New}): rotating the daily keys.",
+                _lastSaveTime.ToString("yyyy-MM-dd"), P2PTime.UtcNow.ToString("yyyy-MM-dd"));
+            UpdateDailyKeys(forceUpdate: true);
+        }
+        finally { Interlocked.Exchange(ref _rotating, 0); }
+    }
+
     public void UpdateDailyKeys(bool forceUpdate = false)
     {
         string? directoryPath = Path.GetDirectoryName(_identityPath);
@@ -642,6 +662,8 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
 
     public PeerImmutableData GetImmutableData()
     {
+        // Never hand out yesterday's key with today's time on it: a peer would store it as our key for today
+        EnsureKeysForToday();
         var ret =  new PeerImmutableData
         {
             NodeId = NodeId,

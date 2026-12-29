@@ -74,6 +74,9 @@ public class AccessPolicy : IAclEvaluator
     public AccessDecision Decide(string nodeId, AccessPurpose purpose, AccessDirection direction = AccessDirection.Any)
         => Evaluate(nodeId, purpose, direction, null).Decision;
 
+    public AccessDecision DecideWithRating(string nodeId, AccessPurpose purpose, double rating, double certainty)
+        => Evaluate(nodeId, purpose, AccessDirection.Any, null, (rating, certainty), countHit: false).Decision;
+
     public (AccessDecision Decision, NodeFacts Facts, List<AclTraceStep> Trace) Explain(string nodeId, AccessPurpose purpose, AccessDirection direction)
     {
         var trace = new List<AclTraceStep>();
@@ -81,9 +84,10 @@ public class AccessPolicy : IAclEvaluator
         return (decision, facts, trace);
     }
 
-    private (AccessDecision Decision, NodeFacts Facts) Evaluate(string nodeId, AccessPurpose purpose, AccessDirection direction, List<AclTraceStep>? trace)
+    private (AccessDecision Decision, NodeFacts Facts) Evaluate(string nodeId, AccessPurpose purpose, AccessDirection direction, List<AclTraceStep>? trace,
+        (double Rating, double Certainty)? given = null, bool countHit = true)
     {
-        var facts = Facts(nodeId, purpose, direction);
+        var facts = Facts(nodeId, purpose, direction, given);
         if (IsSelf(nodeId))
             return (new AccessDecision(AccessAction.Permit, AccessRights.All, null, null, "this node"), facts);
         // Unknown actions of a plugin are kept in the file; a rule using one is skipped for that interaction
@@ -115,7 +119,7 @@ public class AccessPolicy : IAclEvaluator
                     continue;
                 }
                 trace?.Add(new AclTraceStep(list.Name, rule.Seq, $"matched: {value}"));
-                if (trace == null) Hit(decision.RuleRef!);
+                if (trace == null && countHit) Hit(decision.RuleRef!);
                 return (decision, facts);
             }
         }
@@ -195,11 +199,18 @@ public class AccessPolicy : IAclEvaluator
         };
     }
 
-    private NodeFacts Facts(string nodeId, AccessPurpose purpose, AccessDirection direction)
+    private NodeFacts Facts(string nodeId, AccessPurpose purpose, AccessDirection direction, (double Rating, double Certainty)? given = null)
     {
-        var opinion = string.IsNullOrEmpty(nodeId) ? default : _rating.Value.GetOpinion(nodeId);
+        double rating = 0, certainty = 0;
+        if (given != null) (rating, certainty) = given.Value;
+        else if (!string.IsNullOrEmpty(nodeId))
+        {
+            var opinion = _rating.Value.GetOpinion(nodeId);
+            rating = opinion.Rating;
+            certainty = opinion.Certainty;
+        }
         var roles = (IReadOnlyList<string>?)_peers.GetPeer(nodeId ?? string.Empty)?.Identity?.Roles ?? Array.Empty<string>();
-        return new NodeFacts(nodeId ?? string.Empty, opinion.Rating, string.IsNullOrEmpty(nodeId) ? 0 : opinion.Certainty,
+        return new NodeFacts(nodeId ?? string.Empty, rating, string.IsNullOrEmpty(nodeId) ? 0 : certainty,
             _store.GetTags(nodeId ?? string.Empty), roles, direction, purpose);
     }
 

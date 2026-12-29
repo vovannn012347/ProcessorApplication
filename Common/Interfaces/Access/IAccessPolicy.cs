@@ -57,4 +57,10 @@ public sealed record AccessDecision(AccessAction Action, AccessRights Rights, Pr
 public interface IAccessPolicy
 {
     AccessDecision Decide(string nodeId, AccessPurpose purpose, AccessDirection direction = AccessDirection.Any);
+
+    /// <summary>
+    /// The same decision with the node's rating and certainty given by the caller, instead of asking the rating
+    /// service (used inside the rating computation itself, where asking again would recurse). Not counted as a rule hit.
+    /// </summary>
+    AccessDecision DecideWithRating(string nodeId, AccessPurpose purpose, double rating, double certainty) => Decide(nodeId, purpose);
 }

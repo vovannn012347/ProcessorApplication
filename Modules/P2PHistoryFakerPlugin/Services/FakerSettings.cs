@@ -14,7 +14,8 @@ public class FakerSettings
 
     /// <summary>A new value starts a new run (new start time); the same value continues the saved run after a restart.</summary>
     public string RunId { get; set; } = "run1";
-    /// <summary>History time at the start of the run (UTC, ISO 8601); empty = the setter's real time when the run is created.</summary>
+    /// <summary>History time at the start of the run (UTC, ISO 8601); empty = the setter's real time when the run is created.
+    /// Before the start, history runs at real speed up to this time, so keep it clear of the consensus window (not 00:00).</summary>
     public string? StartHistoryUtc { get; set; }
     /// <summary>Real seconds after the setter creates a run before history time starts moving (nodes connect meanwhile).</summary>
     public int StartDelaySeconds { get; set; } = 60;

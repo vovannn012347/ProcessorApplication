@@ -96,7 +96,7 @@ public class ClockSyncService : BackgroundService
         }
         else
         {
-            _logger.LogInformation("[History faker] Waiting for the time setter{Setter}; history time stands still until then.",
+            _logger.LogInformation("[History faker] Waiting for the time setter{Setter}; history time runs at real speed from the configured start until then.",
                 string.IsNullOrEmpty(FollowedSetter) ? "" : " " + FollowedSetter);
         }
 

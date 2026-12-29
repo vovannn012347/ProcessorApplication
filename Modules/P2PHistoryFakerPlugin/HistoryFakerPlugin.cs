@@ -37,7 +37,7 @@ public class HistoryFakerPlugin : IModulePlugin
         services.Configure<FakerSettings>(pluginConfig);
         var settings = pluginConfig.Get<FakerSettings>() ?? new FakerSettings();
 
-        // History time stands still at the run's start until the setter's clock arrives (or a saved one is loaded)
+        // Until the setter's clock arrives (or a saved one is loaded) history runs at real speed from the configured start
         var standstill = ClockSyncService.ParseStart(settings.StartHistoryUtc) ?? DateTime.UtcNow;
         var clock = new HistoryClock(standstill);
         P2PTime.Use(clock);   // before any P2P service starts: everything kept from now on is in history time
@@ -71,7 +71,7 @@ public class HistoryClockBannerViewComponent : ViewComponent
     {
         var p = _clock.Parameters;
         string text = p == null
-            ? "History clock: waiting for the time setter (history time stands still)"
+            ? "History clock: waiting for the time setter (history time runs at real speed)"
             : $"History time {_clock.Now(DateTime.UtcNow):yyyy-MM-dd HH:mm} UTC · {_clock.Phase} · x{_clock.Speed:0.#} · day {_clock.DayOfRun:0.0} of {p.Days:0.#} · run {p.RunId}";
         return new HtmlContentViewComponentResult(new HtmlString(
             $"<div class=\"msg warn\" style=\"margin:4px 8px\"><i class=\"fa-solid fa-clock-rotate-left\"></i> {System.Net.WebUtility.HtmlEncode(text)}</div>"));

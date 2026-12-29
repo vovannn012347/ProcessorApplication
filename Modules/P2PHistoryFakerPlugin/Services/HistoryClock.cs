@@ -26,8 +26,10 @@ public class ClockParameters
 }
 
 /// <summary>
-/// The history clock: before the run starts it stands at the start time, then runs FastSpeed outside the consensus
-/// window and WindowSpeed inside it, and stops at the end of the run. Without parameters it stands still.
+/// The history clock: before the run starts it runs at real speed up to the start time, then FastSpeed outside the
+/// consensus window and WindowSpeed inside it, and after the run at real speed again. It never stands still and never
+/// gives the same time twice: a node re-signing its record at an unchanged time would look like equivocation (two
+/// different records signed for the same moment) and be punished as a trapdoor.
 /// </summary>
 public class HistoryClock : IP2PTimeSource
 {
@@ -36,6 +38,10 @@ public class HistoryClock : IP2PTimeSource
     private DateTime _standstill;
     // last computed segment start (real, history): the clock only moves forward, so computing goes on from here
     private DateTime _segReal, _segHistory;
+    // without parameters: real speed from the configured start, counted from when this node started
+    private readonly DateTime _createdReal = DateTime.UtcNow;
+    // last time given out: every call returns a later one
+    private DateTime _last = DateTime.MinValue;
 
     public HistoryClock(DateTime standstill) => _standstill = standstill;
 
@@ -58,16 +64,26 @@ public class HistoryClock : IP2PTimeSource
     {
         lock (_lock)
         {
+            var t = Compute(realUtc);
+            if (t <= _last) t = _last.AddTicks(1);
+            _last = t;
+            return t;
+        }
+    }
+
+    private DateTime Compute(DateTime realUtc)
+    {
+        {
             var p = _p;
-            if (p == null) return _standstill;
-            if (realUtc <= p.StartRealUtc) return p.StartHistoryUtc;
+            if (p == null) return _standstill + (realUtc - _createdReal);
+            if (realUtc <= p.StartRealUtc) return p.StartHistoryUtc - (p.StartRealUtc - realUtc);
             if (realUtc < _segReal) { _segReal = p.StartRealUtc; _segHistory = p.StartHistoryUtc; }   // real clock went back
 
             var end = p.EndHistoryUtc;
             DateTime r = _segReal, h = _segHistory;
             for (int guard = 0; guard < 100000; guard++)
             {
-                if (h >= end) return end;
+                if (h >= end) return h + (realUtc - r);   // after the run: real speed
                 double speed = InWindow(p, h) ? p.WindowSpeed : p.FastSpeed;
                 var boundary = NextBoundary(p, h);
                 if (boundary > end) boundary = end;
@@ -87,11 +103,11 @@ public class HistoryClock : IP2PTimeSource
         get
         {
             var p = Parameters;
-            if (p == null) return 0;
+            if (p == null) return 1;
             var real = DateTime.UtcNow;
-            if (real <= p.StartRealUtc) return 0;
+            if (real <= p.StartRealUtc) return 1;
             var h = Now(real);
-            if (h >= p.EndHistoryUtc) return 0;
+            if (h >= p.EndHistoryUtc) return 1;
             return InWindow(p, h) ? p.WindowSpeed : p.FastSpeed;
         }
     }

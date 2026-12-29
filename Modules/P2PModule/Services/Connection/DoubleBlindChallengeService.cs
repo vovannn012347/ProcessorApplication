@@ -47,6 +47,10 @@ public class HandshakeSession
     public bool Mismatch { get; set; }
     public bool Handshaked { get; set; }
 
+    /// <summary>Witness check: offered hash -> (node, day, that node's encryption key of that day) as we hold it.</summary>
+    public Dictionary<string, (string Node, string Day, byte[] Key)> WitnessPairs { get; set; } = new();
+    /// <summary>Responder side: the offers it picked (both hold them), in the order checked.</summary>
+    public List<string> WitnessPicks { get; set; } = new();
     public int PassedChallenges { get; set; }
     public int FailedChallenges { get; set; }
     public int UnknownChallenges { get; set; }
@@ -447,6 +451,11 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         request.Envelopes = challengeEnvelopes.OrderBy(_ => rng.Next()).ToList();
         challengeSession.ResponseExpectation = expectations;
 
+        // Witness offers: third nodes (and days) we can vouch for
+        request.WitnessSalt = RandomNumberGenerator.GetBytes(32);
+        challengeSession.WitnessPairs = WitnessCandidates(request.WitnessSalt, proverNodeId, rng, maxCount: 40);
+        request.WitnessOffers = challengeSession.WitnessPairs.Keys.ToList();
+
         _handshakeSessions[request.HandShakeId] = challengeSession;
         TrackNodeHandshake(proverNodeId, challengeSession);
 
@@ -518,6 +527,24 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         response.Envelopes = challengeEnvelopes.OrderBy(_ => rng.Next()).ToList();
         inboundSession.ConfirmationExpectation = expectations;
 
+        // Witness check: of the initiator's offers, the pairs we hold too; pick 2-5, prove ours, expect its proofs
+        if (request.WitnessSalt?.Length == 32 && request.WitnessOffers?.Count > 0)
+        {
+            var ours = WitnessCandidates(request.WitnessSalt, request.Identity.NodeId, rng, maxCount: int.MaxValue);
+            var offered = new HashSet<string>(request.WitnessOffers);
+            var mutual = ours.Where(p => offered.Contains(p.Key)).OrderBy(_ => rng.Next()).Take(rng.Next(2, 6)).ToList();
+            if (mutual.Count > 0)
+            {
+                response.WitnessSalt = RandomNumberGenerator.GetBytes(32);
+                foreach (var (hash, pair) in mutual)
+                {
+                    inboundSession.WitnessPairs[hash] = pair;
+                    inboundSession.WitnessPicks.Add(hash);
+                    response.WitnessProofs[hash] = WitnessProof("R", request.WitnessSalt, response.WitnessSalt, pair.Key);
+                }
+            }
+        }
+
         // Cache the session state
         _handshakeSessions[request.HandShakeId] = inboundSession;
         TrackNodeHandshake(request.Identity.NodeId, inboundSession);
@@ -584,6 +611,20 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             if (valid == null && response.RequestedSignatures?.ContainsKey(signatureDay) != true)
                 _logger.LogWarning("[Handshake Security] Responder {nodeId} omited signature day {day}.", session.PeerNodeId, signatureDay);
             CountCheck(session, isToday, valid, ref todayOk);
+        }
+
+        // 3 witness check: the responder's proofs for third nodes we both hold
+        if (session.Request.WitnessSalt != null && response.WitnessSalt?.Length == 32)
+        {
+            foreach (var (hash, proof) in response.WitnessProofs)
+            {
+                if (!session.WitnessPairs.TryGetValue(hash, out var pair)) continue;   // not one we offered: ignored
+                bool same = CryptographicOperations.FixedTimeEquals(proof,
+                    WitnessProof("R", session.Request.WitnessSalt, response.WitnessSalt, pair.Key));
+                ReportWitness(session, pair, same);
+                CountCheck(session, false, same, ref todayOk);
+                confirmation.WitnessProofs[hash] = WitnessProof("I", session.Request.WitnessSalt, response.WitnessSalt, pair.Key);
+            }
         }
 
         EvaluateSession(session, todayOk);
@@ -669,6 +710,20 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             CountCheck(session, isToday, valid, ref todayOk);
         }
 
+        // 3 witness check: the initiator's proofs for the picks we proved
+        if (session.Request.WitnessSalt != null && session.Response.WitnessSalt != null)
+        {
+            foreach (var hash in session.WitnessPicks)
+            {
+                var pair = session.WitnessPairs[hash];
+                bool? same = confirmation.WitnessProofs != null && confirmation.WitnessProofs.TryGetValue(hash, out var proof)
+                    ? CryptographicOperations.FixedTimeEquals(proof, WitnessProof("I", session.Request.WitnessSalt, session.Response.WitnessSalt, pair.Key))
+                    : null;
+                if (same != null) ReportWitness(session, pair, same.Value);
+                CountCheck(session, false, same, ref todayOk);
+            }
+        }
+
         EvaluateSession(session, todayOk);
 
         if (!session.Mismatch)
@@ -692,6 +747,66 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         return false;
     }
 
+
+    /// <summary>
+    /// Witness pairs we can vouch for: (third node, day) where we hold that node's identity signed on that day (an
+    /// identity from another day may carry a key from before a rotation), keyed by H(salt | node | day). Neither
+    /// side of the handshake is a witness of itself.
+    /// </summary>
+    private Dictionary<string, (string Node, string Day, byte[] Key)> WitnessCandidates(byte[] salt, string peerNodeId, Random rng, int maxCount)
+    {
+        var result = new Dictionary<string, (string, string, byte[])>();
+        string self = _identity.GetLocalNodeId();
+        var pairs = new List<(string Node, string Day, byte[] Key)>();
+        try
+        {
+            foreach (var node in _peerTracker.GetLastSeenNodes(PeerTracker.DefaultNodeComparer))
+            {
+                string? c = node?.Identity?.NodeId;
+                if (string.IsNullOrEmpty(c) || c.Equals(self, StringComparison.OrdinalIgnoreCase) ||
+                    c.Equals(peerNodeId, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var day in _peerTracker.GetRecordedEpochsForNode(c).OrderByDescending(d => d, StringComparer.Ordinal).Take(14))
+                {
+                    var id = _archiveStore.GetHistoricalPeer(day, c)?.Identity;
+                    if (id?.PublicEncryptionKey?.Length > 0 && id.SignatureTime.ToString("yyyy-MM-dd") == day)
+                        pairs.Add((c, day, id.PublicEncryptionKey));
+                }
+            }
+        }
+        catch (Exception ex) { _logger.LogDebug(ex, "[Challenge Engine] Witness candidates unavailable."); }
+
+        foreach (var p in pairs.OrderBy(_ => rng.Next()).Take(maxCount))
+            result[WitnessHash(salt, p.Node, p.Day)] = p;
+        return result;
+    }
+
+    private static string WitnessHash(byte[] salt, string node, string day)
+    {
+        var data = new byte[salt.Length + System.Text.Encoding.UTF8.GetByteCount(node + "|" + day)];
+        Buffer.BlockCopy(salt, 0, data, 0, salt.Length);
+        System.Text.Encoding.UTF8.GetBytes(node + "|" + day, 0, node.Length + 1 + day.Length, data, salt.Length);
+        return Convert.ToBase64String(SHA256.HashData(data));
+    }
+
+    /// <summary>Blind proof: HMAC keyed by role and both salts over the witness's encryption key of that day. The
+    /// two roles give different values, so one side cannot echo the other's proof.</summary>
+    private static byte[] WitnessProof(string role, byte[] saltI, byte[] saltR, byte[] witnessKey)
+    {
+        var key = new byte[1 + saltI.Length + saltR.Length];
+        key[0] = (byte)role[0];
+        Buffer.BlockCopy(saltI, 0, key, 1, saltI.Length);
+        Buffer.BlockCopy(saltR, 0, key, 1 + saltI.Length, saltR.Length);
+        return HMACSHA256.HashData(key, witnessKey);
+    }
+
+    /// <summary>A mismatch: one of us holds a different key for that node on that day - the peer, us, or the node
+    /// itself equivocating. Counted in the handshake tally; the node itself is not charged here.</summary>
+    private void ReportWitness(HandshakeSession session, (string Node, string Day, byte[] Key) pair, bool same)
+    {
+        if (same) return;
+        _logger.LogWarning("[Handshake Security] Witness check with {Peer}: we hold different encryption keys for {Node} on {Day} (ours {KeyHash}).",
+            session.PeerNodeId, pair.Node, pair.Day, Convert.ToHexString(SHA256.HashData(pair.Key))[..12]);
+    }
 
     /// <summary>The identity is for the node we expect and is signed with its own verify key.</summary>
     private bool IsIdentityGenuine(PeerImmutableData? identity, string expectedNodeId)

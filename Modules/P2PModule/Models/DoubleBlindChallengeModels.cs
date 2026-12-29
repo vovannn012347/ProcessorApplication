@@ -61,6 +61,11 @@ public class HandshakeChallengeRequest
     //contains hash of above data and request signature using private key
     public List<ChallengeEnvelope> Envelopes { get; set; } = new();//one-side challenge
 
+    // Witness check (third nodes both sides have seen): our salt and H(salt | node | day) for (node, day) pairs whose
+    // identity of that day we hold. Hashes only - an observer does not learn which nodes we know.
+    public byte[]? WitnessSalt { get; set; }
+    public List<string> WitnessOffers { get; set; } = new();
+
     // T1: The exact UTC time the initiator dispatched this challenge
     public long SenderUtc { get; set; }
 }
@@ -76,6 +81,11 @@ public class HandshakeChallengeResponse
     public List<ChallengeEnvelope> Envelopes { get; set; } = new(); //two-side challenge
     public Dictionary<string, byte[]> EvaluationResults { get; set; } = new();
 
+    // Witness check: responder's salt, and for each picked offer (also held by the responder) its blind proof
+    // HMAC("R" | saltI | saltR, that node's encryption key of that day)
+    public byte[]? WitnessSalt { get; set; }
+    public Dictionary<string, byte[]> WitnessProofs { get; set; } = new();
+
     // T2: The exact UTC time the responder received the challenge
     // T3: The exact UTC time the responder dispatched this response
     public long SenderUtc { get; set; }
@@ -90,6 +100,9 @@ public class HandshakeConfirmation
     //only second blind challenge results are here and their signature hash
     public Dictionary<string, byte[]> EvaluationResults { get; set; } = new();
     public Dictionary<string, SignatureEnvelope> RequestedSignatures { get; set; } = new();
+
+    // Witness check: the initiator's blind proofs for the same picks, HMAC("I" | saltI | saltR, key)
+    public Dictionary<string, byte[]> WitnessProofs { get; set; } = new();
 
     // T4: The exact UTC time the initiator received the response
     public long VerifierReceivedUtc { get; set; }

@@ -581,7 +581,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 _logger.LogWarning("[Handshake Security] Responder {nodeId} is not found on {day}.", session.PeerNodeId, signatureDay);
                 continue;
             }
-            if (valid == null)
+            if (valid == null && response.RequestedSignatures?.ContainsKey(signatureDay) != true)
                 _logger.LogWarning("[Handshake Security] Responder {nodeId} omited signature day {day}.", session.PeerNodeId, signatureDay);
             CountCheck(session, isToday, valid, ref todayOk);
         }
@@ -664,7 +664,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 _logger.LogWarning("[Handshake Security] Initiator {nodeId} is not found on {day}.", session.PeerNodeId, signatureDay);
                 continue;
             }
-            if (valid == null)
+            if (valid == null && confirmation.RequestedSignatures?.ContainsKey(signatureDay) != true)
                 _logger.LogWarning("[Handshake Security] Initiator {nodeId} omited signature day {day}.", session.PeerNodeId, signatureDay);
             CountCheck(session, isToday, valid, ref todayOk);
         }
@@ -775,11 +775,17 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
             ? (double)(session.PassedChallenges - session.FailedChallenges) / historicalChecks
             : 0;
 
-        session.Mismatch = !todayOk || (historicalChecks > 0 && session.Confidence <= 0);
+        // Only checks that decided something count against the peer: a day we could not check (our record of it
+        // carries a key from before a rotation, or the peer has no key for it) is no evidence either way. Before,
+        // all-unknown gave confidence 0, which failed the handshake and charged the peer.
+        int decided = session.PassedChallenges + session.FailedChallenges;
+        session.Mismatch = !todayOk || (decided > 0 && session.PassedChallenges <= session.FailedChallenges);
 
-        if (todayOk && historicalChecks == 0)
+        if (todayOk && decided == 0)
         {
-            _logger.LogInformation("[Challenge Engine] No shared history with {NodeId}: accepted on today's keys (no reputation change).", session.PeerNodeId);
+            _logger.LogInformation(historicalChecks == 0
+                ? "[Challenge Engine] No shared history with {NodeId}: accepted on today's keys (no reputation change)."
+                : "[Challenge Engine] No past day with {NodeId} could be checked here: accepted on today's keys (no reputation change).", session.PeerNodeId);
         }
         else if (!todayOk)
         {

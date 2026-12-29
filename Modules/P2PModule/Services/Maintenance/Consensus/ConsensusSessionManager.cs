@@ -681,7 +681,7 @@ public class ConsensusSessionManager : IConsensusSessionManager
         if (session == null || !Directory.Exists(downloadedFolderPath)) return DeltaRegistration.Failed;
 
         string deltaId = Path.GetFileName(downloadedFolderPath);
-        var nodeVerifyKeys = LoadNodeVerifyKeysFromDeltaFolder(downloadedFolderPath);
+        var nodeVerifyKeys = LoadNodeVerifyKeysFromDeltaFolder(downloadedFolderPath, session.TargetSyncDate);
 
         ConsensusSessionDeltaItem? incomingMetadata = null;
         string sourceMetadataFile = Path.Combine(downloadedFolderPath, "delta.json");
@@ -995,7 +995,11 @@ public class ConsensusSessionManager : IConsensusSessionManager
         return P2PCrypto.SignData(payloadHash, daySignatureKey);
     }
 
-    private Dictionary<string, byte[]> LoadNodeVerifyKeysFromDeltaFolder(string deltaFolderPath)
+    /// <summary>
+    /// Signers' keys from the records in a delta - only identities signed on <paramref name="day"/>: a record can carry
+    /// a node's identity from before its daily key rotation, and that older key must not count as its key for the day.
+    /// </summary>
+    private Dictionary<string, byte[]> LoadNodeVerifyKeysFromDeltaFolder(string deltaFolderPath, string? day = null)
     {
         var result = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         string nodesDir = Path.Combine(deltaFolderPath, "nodes");
@@ -1010,7 +1014,8 @@ public class ConsensusSessionManager : IConsensusSessionManager
                 PeerNodeHistoric? peer = null;
                 peer = ConsensusNodeJson.ReadHistoric(json);
 
-                if (peer?.Identity != null && !string.IsNullOrEmpty(peer.Identity.NodeId) && peer.Identity.PublicVerifyKey?.Length > 0)
+                if (peer?.Identity != null && !string.IsNullOrEmpty(peer.Identity.NodeId) && peer.Identity.PublicVerifyKey?.Length > 0 &&
+                    (string.IsNullOrEmpty(day) || peer.Identity.SignatureTime.ToString("yyyy-MM-dd") == day))
                 {
                     result[peer.Identity.NodeId] = peer.Identity.PublicVerifyKey;
                 }
@@ -1071,22 +1076,33 @@ public class ConsensusSessionManager : IConsensusSessionManager
 
             // Every key we know for the signer: this day's (delta, staging) and the tracker's (possibly an older day's)
             var dayKeys = new List<byte[]>();
+            var otherKeys = new List<byte[]>();
             if (nodeVerifyKeys.TryGetValue(sig.SignerNodeId, out var deltaKey) && deltaKey?.Length > 0) dayKeys.Add(deltaKey);
             if (session?.StagingOperation != null)
             {
                 var historicPeer = await _mergeEngine.GetNodeFromStagingHierarchyAsync(session.StagingOperation, sig.SignerNodeId);
                 var stagedKey = historicPeer?.Identity?.PublicVerifyKey;
-                if (stagedKey?.Length > 0 && !dayKeys.Any(k => k.AsSpan().SequenceEqual(stagedKey))) dayKeys.Add(stagedKey);
+                // Only an identity signed on the consensus day: an older one carries the key from before the rotation
+                bool stagedToday = historicPeer?.Identity?.SignatureTime.ToString("yyyy-MM-dd") == session.TargetSyncDate;
+                if (stagedToday && stagedKey?.Length > 0 && !dayKeys.Any(k => k.AsSpan().SequenceEqual(stagedKey))) dayKeys.Add(stagedKey);
+                else if (stagedKey?.Length > 0) otherKeys.Add(stagedKey);
             }
-            // Every key any record of the signer carried today: if the signer's id is being forged, the record we
-            // hold may carry the forger's key, and a genuine link of the signer would then "fail"
+            // Every key any record of the signer carried today (forged ids, keys from before a rotation): tried, but
+            // not taken as the signer's key for the day
             var observations = session?.StagingOperation?.Observations;
             if (observations != null)
-                foreach (var k in observations.KeysFor(sig.SignerNodeId))
-                    if (!dayKeys.Any(d => d.AsSpan().SequenceEqual(k))) dayKeys.Add(k);
-            var trackerKey = _peerTracker.GetPeer(sig.SignerNodeId)?.Identity?.PublicVerifyKey;
+                foreach (var k in observations.KeysFor(sig.SignerNodeId)) otherKeys.Add(k);
+            var trackerIdentity = _peerTracker.GetPeer(sig.SignerNodeId)?.Identity;
+            var trackerKey = trackerIdentity?.PublicVerifyKey;
+            if (trackerKey?.Length > 0)
+            {
+                if (session != null && trackerIdentity!.SignatureTime.ToString("yyyy-MM-dd") == session.TargetSyncDate &&
+                    !dayKeys.Any(k => k.AsSpan().SequenceEqual(trackerKey))) dayKeys.Add(trackerKey);
+                else otherKeys.Add(trackerKey);
+            }
             var keys = new List<byte[]>(dayKeys);
-            if (trackerKey?.Length > 0 && !keys.Any(k => k.AsSpan().SequenceEqual(trackerKey))) keys.Add(trackerKey);
+            foreach (var k in otherKeys)
+                if (!keys.Any(x => x.AsSpan().SequenceEqual(k))) keys.Add(k);
 
             if (keys.Count == 0)
             {
@@ -1130,8 +1146,8 @@ public class ConsensusSessionManager : IConsensusSessionManager
                 }
                 if (dayKeys.Count == 0)
                 {
-                    // Only an older key to compare with: the signer may simply have rotated keys since
-                    _logger.LogInformation("[Session Manager] Chain link {Order} {Signer}->{Target}: only an older key of {Signer} is known here; not counted against anyone.",
+                    // No key of the signer's signed on the consensus day: it may simply have rotated keys since
+                    _logger.LogInformation("[Session Manager] Chain link {Order} {Signer}->{Target}: no key of {Signer} from this consensus day is known here; not counted against anyone.",
                         sig.Order, sig.SignerNodeId, sig.TargetNodeId, sig.SignerNodeId);
                     if (!unconfirmed.Contains(sig.SignerNodeId, StringComparer.OrdinalIgnoreCase)) unconfirmed.Add(sig.SignerNodeId);
                     continue;

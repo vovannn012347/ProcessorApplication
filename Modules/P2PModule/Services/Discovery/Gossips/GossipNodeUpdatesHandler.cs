@@ -253,8 +253,12 @@ public class GossipNodeUpdatesHandler : IHostedService, IDisposable
                 continue;
 
             var histPeer = _archiveStore.GetHistoricalPeer(envelope.DayKey, targetNodeId);
-            if (histPeer?.Identity?.PublicVerifyKey == null || histPeer.Identity.PublicVerifyKey.Length > 0)
+            // No key of that day here (was "Length > 0": every key we did hold was skipped, so no relayed update passed)
+            if (histPeer?.Identity?.PublicVerifyKey == null || histPeer.Identity.PublicVerifyKey.Length == 0)
                 continue;
+            // Our record "of that day" can carry the node's identity from an earlier day (before a key rotation):
+            // a signature that fails against it says nothing about the node
+            bool recordOfThatDay = histPeer.Identity.SignatureTime.ToString("yyyy-MM-dd") == envelope.DayKey;
 
             byte[] signedPayload;
             if (envelope.Nonce != null && envelope.Nonce.Length > 0)
@@ -268,9 +272,10 @@ public class GossipNodeUpdatesHandler : IHostedService, IDisposable
                 signedPayload = nodeHash;
             }
 
-            // Zero failures allowed for days present in local store
+            // Zero failures allowed for days present in local store (with that day's key)
             if (!P2PCrypto.TestSignature(signedPayload, histPeer.Identity.PublicVerifyKey, envelope.Signature))
             {
+                if (!recordOfThatDay) continue;
                 return false;
             }
 

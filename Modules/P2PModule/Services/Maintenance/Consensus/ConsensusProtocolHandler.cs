@@ -740,13 +740,15 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         // Earlier day keys vouch for today's identity, so a receiver that only knows an older key sees the change is ours
         byte[] identityHash = identity.GetNodeDataHash();
         string today = P2PTime.UtcNow.ToString("yyyy-MM-dd");
-        foreach (var day in _identity.GetRecentDayKeys(4))
+        // Keys rotate daily and a peer may only know one from several days back (no handshake with us since, the
+        // identity gossip did not reach it): vouch with up to a week of earlier keys
+        foreach (var day in _identity.GetRecentDayKeys(8))
         {
             if (day == today) continue;
             var oldKey = _identity.GetPrivateCertificate(day);
             if (oldKey == null || oldKey.Length == 0) continue;
             try { request.KeyLineage.Add(new SignatureEnvelope { DayKey = day, Signature = P2PCrypto.SignData(identityHash, oldKey) }); } catch { }
-            if (request.KeyLineage.Count >= 2) break;
+            if (request.KeyLineage.Count >= 7) break;
         }
 
         request.Signature = P2PCrypto.SignData(request.GetHash(), keys.PrivateSignatureKey);
@@ -800,8 +802,9 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
             case SignedRequestVerdict.KeyChangeUnproven:
                 _logger.LogWarning("[Anti-Tamper Guard] {What} from {SenderNodeId} is signed with a key we have not seen for it, and nothing shows {SenderNodeId} changed keys (no earlier key vouches for it). Refused; evidence kept.",
                     what, senderNodeId, senderNodeId);
-                // Not a proof against the real node (anyone can claim its id with a new key): mild, and refused
-                _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"{what}: signed with an unknown key, no key change proven");
+                // Not a proof against the real node: anyone can claim its id with a new key, and an honest node whose
+                // last key we know is older than its vouching reaches looks the same after its daily rotations.
+                // Refused, evidence kept, nobody charged.
                 SaveRequestEvidence(verdict, senderNodeId, req, what);
                 return (verdict, "FUCK_YOU_ARE");
 
@@ -854,6 +857,9 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                 bool vouched = req.KeyLineage?.Any(env => env?.Signature?.Length > 0 &&
                                    known.Any(k => P2PCrypto.TestSignature(identityHash, k.Key, env.Signature))) == true;
                 if (!vouched) return SignedRequestVerdict.KeyChangeUnproven;
+                // Proven key change: remember the new identity, so the next request (and chain links, deltas) check
+                // against it directly. Kept only if newer than what we hold.
+                try { _ = _peerTracker.UpdatePeerAsync(identity); } catch { }
             }
             // known.Count == 0: a node we have not met - taken in on its own signed identity
             verdict = SignedRequestVerdict.OkNewKey;

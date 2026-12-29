@@ -36,6 +36,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     private readonly IPeerTracker _peerTracker;
     private readonly IConsensusStore _consensusStore;
     private readonly IConsensusMergeEngine _mergeEngine;
+    private readonly IConsensusSessionManager _sessions;
 
     private Timer? _heartbeatTimer;
     private IDisposable? _settingsChangeListener;
@@ -57,8 +58,10 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
        INodeIdentityService identity,
        IPeerTracker peerTracker,
        IConsensusStore consensusStore,
-       IConsensusMergeEngine mergeEngine)
+       IConsensusMergeEngine mergeEngine,
+       IConsensusSessionManager sessions)
     {
+        _sessions = sessions;
         _identity = identity;
         _peerTracker = peerTracker;
         _consensusStore = consensusStore;
@@ -253,6 +256,10 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     {
         string syncDate = P2PTime.UtcNow.ToString("yyyy-MM-dd");
 
+        // A running consensus session collects today's records itself; a wake-up sync next to it only duplicates the
+        // traffic and commits a single-source copy in the middle of the session.
+        if (_sessions.IsBusy()) return false;
+
         var activeConnections = _connectionManager.GetActiveConnections().ToList();
 
         // Only connections we haven't asked yet today. Settles when there is nobody new: no staging, no files.
@@ -297,7 +304,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         _logger.LogInformation("[P2P Mesh Management] Launching progressive chunk-based consensus sync from {Count} new peer(s)...", targets.Count);
 
         // Initialize disk staging via ConsensusMergeEngine (only now that there is someone to sync with)
-        ConsensusMergeOperation stagingOp = await _mergeEngine.CreateStagingOperationAsync(syncDate);
+        ConsensusMergeOperation stagingOp = await _mergeEngine.CreateStagingOperationAsync(syncDate, "wakeup");
 
         bool synced = false;
 

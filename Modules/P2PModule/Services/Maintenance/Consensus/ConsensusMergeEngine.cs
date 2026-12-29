@@ -58,7 +58,9 @@ public interface IConsensusMergeEngine
     /// <summary>
     /// 1. Start Merge: Initializes staging workspace (IterDir, MergeDir) and loads initial weighted baseline records.
     /// </summary>
-    Task<ConsensusMergeOperation> CreateStagingOperationAsync(string targetDateKey);
+    /// <param name="workspaceRoot">Folder under consensus_merges: "active" for consensus sessions; the wake-up sync
+    /// uses its own ("wakeup") so it never touches a running session's files.</param>
+    Task<ConsensusMergeOperation> CreateStagingOperationAsync(string targetDateKey, string workspaceRoot = "active");
 
     /// <summary>
     /// 2. Stage Data: Ingests incoming remote nodes (PeerNodeTransferred) into IterDir as WeightedConsensusNode after cryptographic and Subjective Logic opinion fusion.
@@ -130,12 +132,14 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
     /// Scans the consensus staging directory and purges orphaned active merge 
     /// and delta workspaces leftover from previous crashed process runs.
     /// </summary>
-    public async Task CleanupOrphanedStagingWorkspacesAsync()
+    public Task CleanupOrphanedStagingWorkspacesAsync() => CleanupOrphanedStagingWorkspacesAsync("active");
+
+    private async Task CleanupOrphanedStagingWorkspacesAsync(string workspaceRoot)
     {
         try
         {
             string basePath = _p2pSettings.CurrentValue.DataStoragePath ?? "./Module_Data/P2P";
-            string activeMergesPath = Path.Combine(basePath, "consensus_merges", "active");
+            string activeMergesPath = Path.Combine(basePath, "consensus_merges", workspaceRoot);
 
             if (!Directory.Exists(activeMergesPath)) return;
 
@@ -148,8 +152,10 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
 
                 // Option A: Delete all active workspace folders that don't match today's date
                 // Option B: Delete any existing workspace for today if a previous instance crashed mid-run
-                if (!string.Equals(dirName, todayKey, StringComparison.OrdinalIgnoreCase) ||
-                    IsStaleWorkspace(dir))
+                // A past day's workspace written to in the last minutes belongs to a session still finalizing at
+                // the day boundary: leave it to that session.
+                bool otherDay = !string.Equals(dirName, todayKey, StringComparison.OrdinalIgnoreCase);
+                if ((otherDay && !IsRecentlyWritten(dir)) || IsStaleWorkspace(dir))
                 {
                     _logger.LogWarning("[Consensus Cleanup] Found orphaned staging workspace at {Dir}. Purging...", dir);
                     Directory.Delete(dir, recursive: true);
@@ -163,6 +169,21 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
 
         await Task.CompletedTask;
     }
+    private static bool IsRecentlyWritten(string dirPath)
+    {
+        try
+        {
+            var last = Directory.GetLastWriteTimeUtc(dirPath);
+            foreach (var sub in Directory.GetDirectories(dirPath))
+            {
+                var t = Directory.GetLastWriteTimeUtc(sub);
+                if (t > last) last = t;
+            }
+            return DateTime.UtcNow - last < TimeSpan.FromMinutes(10);
+        }
+        catch { return true; }
+    }
+
     private bool IsStaleWorkspace(string dirPath)
     {
         // A workspace is considered stale if its last write time is older than 2 hours
@@ -174,9 +195,10 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
     /// 1. Start Merge: Initializes staging workspace (IterDir, MergeDir) for a target date bucket
     /// and populates MergeDir with current baseline WeightedConsensusNode records from PeerTracker / ConsensusStore.
     /// </summary>
-    public async Task<ConsensusMergeOperation> CreateStagingOperationAsync(string targetDateKey)
+    public async Task<ConsensusMergeOperation> CreateStagingOperationAsync(string targetDateKey, string workspaceRoot = "active")
     {
-        await CleanupOrphanedStagingWorkspacesAsync();
+        if (string.IsNullOrWhiteSpace(workspaceRoot)) workspaceRoot = "active";
+        await CleanupOrphanedStagingWorkspacesAsync(workspaceRoot);
 
         if (string.IsNullOrWhiteSpace(targetDateKey))
         {
@@ -184,7 +206,12 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
         }
 
         string basePath = _p2pSettings.CurrentValue.DataStoragePath ?? "./Module_Data/P2P";
-        string baseMergeDir = Path.Combine(basePath, "consensus_merges", "active", targetDateKey);
+        string baseMergeDir = Path.Combine(basePath, "consensus_merges", workspaceRoot, targetDateKey);
+        // Outside "active" only one operation runs at a time: start it clean
+        if (workspaceRoot != "active" && Directory.Exists(baseMergeDir))
+        {
+            try { Directory.Delete(baseMergeDir, recursive: true); } catch { }
+        }
 
         var operation = new ConsensusMergeOperation
         {

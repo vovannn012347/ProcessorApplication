@@ -501,9 +501,12 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
     {
         string filePath = Path.Combine(_identityHistoryPath, date, keyName);
 
+        // Keys are saved on the day they are made; a day with no folder of its own was served by the newest key made
+        // before it (the node kept running with it). A day before our first key stays unknown.
         if (!File.Exists(filePath))
         {
-            return null;
+            filePath = KeyInForceOn(date, keyName) ?? string.Empty;
+            if (filePath.Length == 0) return null;
         }
 
         try
@@ -516,6 +519,22 @@ public class NodeIdentityService : INodeIdentityService, IDisposable
             _logger.LogError(ex, "[Identity] Failed to read or decode history key {Name} for date {Date}", keyName, date);
             return null;
         }
+    }
+
+    private string? KeyInForceOn(string date, string keyName)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(_identityHistoryPath) || !Directory.Exists(_identityHistoryPath)) return null;
+            string? best = Directory.GetDirectories(_identityHistoryPath)
+                .Select(Path.GetFileName)
+                .Where(d => d != null && d.Length == 10 && string.CompareOrdinal(d, date) < 0 &&
+                            File.Exists(Path.Combine(_identityHistoryPath, d, keyName)))
+                .OrderByDescending(d => d, StringComparer.Ordinal)
+                .FirstOrDefault();
+            return best == null ? null : Path.Combine(_identityHistoryPath, best, keyName);
+        }
+        catch { return null; }
     }
 
     public byte[]? GetPublicKey(string day = "")

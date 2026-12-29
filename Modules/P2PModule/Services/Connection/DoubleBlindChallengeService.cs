@@ -614,6 +614,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         }
 
         // 3 witness check: the responder's proofs for third nodes we both hold
+        int witnessOk = 0, witnessAll = 0;
         if (session.Request.WitnessSalt != null && response.WitnessSalt?.Length == 32)
         {
             foreach (var (hash, proof) in response.WitnessProofs)
@@ -624,7 +625,10 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                 ReportWitness(session, pair, same);
                 CountCheck(session, false, same, ref todayOk);
                 confirmation.WitnessProofs[hash] = WitnessProof("I", session.Request.WitnessSalt, response.WitnessSalt, pair.Key);
+                if (same) witnessOk++; witnessAll++;
             }
+            _logger.LogInformation("[Handshake Security] Witness check with {Peer}: {Ok} of {All} third-node key(s) match ({Offered} offered).",
+                session.PeerNodeId, witnessOk, witnessAll, session.WitnessPairs.Count);
         }
 
         EvaluateSession(session, todayOk);
@@ -711,6 +715,7 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
         }
 
         // 3 witness check: the initiator's proofs for the picks we proved
+        int witnessOk = 0;
         if (session.Request.WitnessSalt != null && session.Response.WitnessSalt != null)
         {
             foreach (var hash in session.WitnessPicks)
@@ -721,7 +726,10 @@ public class DoubleBlindChallengeService : IChallengeService, IDisposable
                     : null;
                 if (same != null) ReportWitness(session, pair, same.Value);
                 CountCheck(session, false, same, ref todayOk);
+                if (same == true) witnessOk++;
             }
+            _logger.LogInformation("[Handshake Security] Witness check with {Peer}: {Ok} of {All} third-node key(s) match.",
+                session.PeerNodeId, witnessOk, session.WitnessPicks.Count);
         }
 
         EvaluateSession(session, todayOk);

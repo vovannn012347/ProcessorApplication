@@ -1,0 +1,9 @@
+{
+  "Id": "SwarmMonitor",
+  "Name": "Swarm monitor",
+  "Version": "1.0.0.0",
+  "HostModule": "P2P",
+  "MinHostVersion": "1.0.0.0",
+  "MaxHostVersion": "1.0",
+  "Environments": [ ]
+}

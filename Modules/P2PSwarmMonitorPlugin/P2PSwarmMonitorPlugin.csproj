@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <Configurations>Debug;Release;TrackerDebug;ClientDebug;NodeTracker1Debug;NodeTracker2Debug;NodeClient1Debug;NodeClient2Debug;NodeTrackerSwarm</Configurations>
+    <Version>1.0.0.0</Version>
+    <!-- deployed into the host module: Modules\P2PModule\Plugins\P2PSwarmMonitorPlugin\ (Modules\Directory.Build.targets) -->
+    <PluginHostFolder>P2PModule</PluginHostFolder>
+  </PropertyGroup>
+
+  <!-- A plugin of the P2P module (see ProcessorApplication/Infrastructure/Plugins): deployed with plugin.json to
+       Modules\P2PModule\Plugins\P2PSwarmMonitorPlugin\; loaded only when P2P:Plugins:SwarmMonitor:Enabled is true (any environment). -->
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- The Razor SDK does not take plugin.json as content by itself: copy it explicitly (whatever the SDK's globs did) -->
+  <ItemGroup>
+    <Content Remove="plugin.json" />
+    <None Remove="plugin.json" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\P2PModule\P2PModule.csproj">
+      <Private>False</Private>
+      <IncludeAssets>all</IncludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="..\..\ProcessorApplication\ProcessorApplication.csproj">
+      <Private>False</Private>
+      <IncludeAssets>all</IncludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,160 @@
+@{
+    ViewData["Title"] = "Swarm monitor";
+}
+<div id="swarm-monitor-wrapper" data-script-id="p2p-swarm-monitor">
+    <p class="aux">Status of every node this node knows, gathered over the mesh (and directly over HTTP for nodes the mesh can't reach,
+        test stand only). Nodes answer only if the monitor plugin is enabled on them and their access rules let this node connect.
+        Settings: <span class="mono">P2P:Plugins:SwarmMonitor</span>.</p>
+
+    <div class="sm-bar">
+        <span id="smSummary" class="mono">gathering…</span>
+        <label class="sm-auto"><input type="checkbox" id="smAuto" checked /> refresh every 5 s</label>
+        <button type="button" id="smNow" class="btn"><i class="fa-solid fa-rotate"></i> Refresh now</button>
+    </div>
+
+    <table class="t sm-table">
+        <thead>
+            <tr>
+                <th>Node</th><th>Reached</th><th>History time</th><th>Key day</th><th>Links</th>
+                <th>Consensus</th><th title="How the other nodes rate this node: median (lowest)">Seen by others</th>
+                <th>Penalties today</th><th>Warnings</th>
+            </tr>
+        </thead>
+        <tbody id="smRows"></tbody>
+    </table>
+
+    <h3 class="sm-h">Who rates whom</h3>
+    <p class="aux">Row: the observing node. Column: the node it rates. Red below 0, blue above, grey near 0; empty where the observer
+        doesn't know the node or wasn't reached.</p>
+    <div class="sm-heat-wrap"><table id="smHeat" class="sm-heat"></table></div>
+    <div class="sm-legend">
+        <span class="sm-cell" style="background:rgb(192,57,43)">−100</span>
+        <span class="sm-cell" style="background:rgb(224,164,157)">−50</span>
+        <span class="sm-cell" style="background:rgb(230,230,230)">0</span>
+        <span class="sm-cell" style="background:rgb(149,182,214)">50</span>
+        <span class="sm-cell" style="background:rgb(44,110,175);color:#fff">100</span>
+    </div>
+
+    <h3 class="sm-h">Latest warnings</h3>
+    <div id="smWarnings"></div>
+</div>
+
+<style>
+    #swarm-monitor-wrapper .sm-bar { display:flex; gap:12px; align-items:center; margin:8px 0; flex-wrap:wrap; }
+    #swarm-monitor-wrapper .sm-table td { vertical-align:top; font-size:0.9em; }
+    #swarm-monitor-wrapper .sm-bad { color:#c0392b; font-weight:600; }
+    #swarm-monitor-wrapper .sm-ok { color:#2e7d32; }
+    #swarm-monitor-wrapper .sm-h { margin-top:18px; }
+    #swarm-monitor-wrapper .sm-heat-wrap { overflow:auto; max-width:100%; }
+    #swarm-monitor-wrapper .sm-heat { border-collapse:separate; border-spacing:2px; font-size:11px; }
+    #swarm-monitor-wrapper .sm-heat th { font-weight:normal; padding:2px 4px; white-space:nowrap; }
+    #swarm-monitor-wrapper .sm-heat th.col { writing-mode:vertical-rl; transform:rotate(180deg); height:70px; }
+    #swarm-monitor-wrapper .sm-heat td { width:30px; height:22px; text-align:center; border-radius:4px; }
+    #swarm-monitor-wrapper .sm-heat td.self { background:transparent; color:#999; }
+    #swarm-monitor-wrapper .sm-legend { display:flex; gap:2px; margin-top:6px; }
+    #swarm-monitor-wrapper .sm-cell { display:inline-block; min-width:40px; padding:2px 4px; text-align:center; font-size:11px; border-radius:4px; }
+    #swarm-monitor-wrapper details { margin:4px 0; }
+    #swarm-monitor-wrapper details .mono { font-size:0.85em; white-space:pre-wrap; }
+</style>
+
+<script data-debug-name="swarm-monitor">
+(function () {
+    const SCRIPT_ID = "p2p-swarm-monitor";
+    window.ModuleRegistry = window.ModuleRegistry || {};
+
+    const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const short = id => String(id || "").replace(/^swarm-/, "");
+    const fmtTime = s => s ? s.replace("T", " ").substring(0, 16) : "";
+
+    // Diverging scale: red (−100) – grey (0) – blue (+100)
+    function color(v) {
+        const g = [230, 230, 230], neg = [192, 57, 43], pos = [44, 110, 175];
+        const t = Math.min(1, Math.abs(v) / 100), to = v < 0 ? neg : pos;
+        const c = g.map((x, i) => Math.round(x + (to[i] - x) * t));
+        return { bg: `rgb(${c.join(",")})`, fg: t > 0.6 ? "#fff" : "#222" };
+    }
+
+    function median(a) { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+
+    function render(root, snap) {
+        const nodes = snap.nodes || [];
+        const reached = nodes.filter(n => n.status);
+        const via = {}; nodes.forEach(n => via[n.via] = (via[n.via] || 0) + 1);
+        root.querySelector("#smSummary").textContent =
+            `monitor ${snap.monitor} · ${reached.length} of ${nodes.length} reached (` +
+            Object.entries(via).map(([k, v]) => `${v} ${k}`).join(", ") + `) · ${fmtTime(snap.gatheredUtc)}:${(snap.gatheredUtc || "").substring(17, 19)} UTC`;
+
+        // how others rate each node
+        const seen = {};
+        reached.forEach(r => Object.entries(r.status.ratings || {}).forEach(([id, v]) => (seen[id] = seen[id] || []).push(v)));
+
+        root.querySelector("#smRows").innerHTML = nodes.map(n => {
+            const s = n.status;
+            if (!s) return `<tr><td class="mono">${esc(n.nodeId)}</td><td class="sm-bad">unreachable</td><td colspan="7" class="aux">${esc(n.error || "")}</td></tr>`;
+            const c = s.consensus || {};
+            const cons = (c.busy ? `<b>in session</b> ${esc(c.sessionDay || "")}` : "idle") +
+                (c.held != null ? `<br>held ${c.held}/${c.known ?? "?"}` : "") +
+                (c.lastFinishDay ? `<br><span class="aux">last ${esc(c.lastFinishDay)} (${esc(c.lastFinishReason || "")})</span>` : "");
+            const others = seen[s.nodeId] || [];
+            const med = median(others), min = others.length ? Math.min(...others) : null;
+            const seenTxt = med == null ? '<span class="aux">—</span>' :
+                `<span class="${min < 0 ? "sm-bad" : ""}">${med.toFixed(0)}</span> <span class="aux">(${min.toFixed(0)}, ${others.length})</span>`;
+            const pen = Object.entries(s.penaltiesToday || {}).sort((a, b) => b[1] - a[1]);
+            const penTxt = pen.length ? pen.map(([k, v]) => `${esc(k)} ${v}`).join("<br>") : '<span class="sm-ok">none</span>';
+            const below = Object.values(s.ratings || {}).filter(v => v < 0).length;
+            return `<tr>
+                <td class="mono">${esc(s.nodeId)}${below ? `<br><span class="sm-bad">${below} below 0 here</span>` : ""}</td>
+                <td>${esc(n.via)} <span class="aux">${Math.round(n.millis)} ms</span></td>
+                <td class="mono">${fmtTime(s.historyUtc)}${s.virtualTime ? ` <span class="aux">x${(+s.speed).toFixed(0)}</span>` : ""}</td>
+                <td class="mono">${esc(s.keyDay || "")}</td>
+                <td title="${esc((s.links || []).join(", "))}">${(s.links || []).length}</td>
+                <td>${cons}</td>
+                <td>${seenTxt}</td>
+                <td>${penTxt}</td>
+                <td>${s.warningsTotal}</td>
+            </tr>`;
+        }).join("");
+
+        // heatmap
+        const cols = [...new Set(nodes.map(n => n.nodeId))].sort();
+        let h = "<tr><th></th>" + cols.map(c => `<th class="col mono">${esc(short(c))}</th>`).join("") + "</tr>";
+        nodes.forEach(n => {
+            h += `<tr><th class="mono">${esc(short(n.nodeId))}</th>`;
+            cols.forEach(c => {
+                if (c === n.nodeId) { h += '<td class="self">·</td>'; return; }
+                const v = n.status?.ratings?.[c];
+                if (v == null) { h += "<td></td>"; return; }
+                const k = color(v);
+                h += `<td style="background:${k.bg};color:${k.fg}" title="${esc(n.nodeId)} rates ${esc(c)}: ${v}">${Math.round(v)}</td>`;
+            });
+            h += "</tr>";
+        });
+        root.querySelector("#smHeat").innerHTML = h;
+
+        root.querySelector("#smWarnings").innerHTML = reached.filter(r => (r.status.warnings || []).length).map(r =>
+            `<details><summary class="mono">${esc(r.nodeId)} — ${r.status.warningsTotal} warning(s)</summary>` +
+            r.status.warnings.map(w => `<div class="mono">${esc(fmtTime(w.realUtc))} ${esc(w.level)} ${esc(w.source)}: ${esc(w.message)}</div>`).join("") +
+            "</details>").join("") || '<span class="aux">none</span>';
+    }
+
+    window.ModuleRegistry[SCRIPT_ID] = {
+        timer: null,
+        init: function (el) {
+            const root = el || document.getElementById("swarm-monitor-wrapper");
+            if (!root) return;
+            this.dispose();
+            const load = (fresh) => fetch(`/P2P/SwarmMonitor/Data${fresh ? "?fresh=true" : ""}`, { headers: { "X-Requested-With": "XMLHttpRequest" } })
+                .then(r => r.json()).then(s => render(root, s))
+                .catch(e => root.querySelector("#smSummary").textContent = "gathering failed: " + e);
+            root.querySelector("#smNow").onclick = () => load(true);
+            const tick = () => { if (root.querySelector("#smAuto").checked) load(false); };
+            load(true);
+            this.timer = setInterval(() => { if (!document.body.contains(root)) return this.dispose(); tick(); }, 5000);
+        },
+        dispose: function () { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
+    };
+
+    const hook = document.querySelector(`[data-script-id="${SCRIPT_ID}"]`);
+    if (hook) window.ModuleRegistry[SCRIPT_ID].init(hook);
+})();
+</script>

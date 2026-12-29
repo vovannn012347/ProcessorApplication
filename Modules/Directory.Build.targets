@@ -12,6 +12,9 @@
 
     <MainProjectBinRoot>$(BaseOutputFolder)\ProcessorApplication\</MainProjectBinRoot>
     <TargetModuleFolder>$(MainProjectBinRoot)Modules\$(ProjectName)\</TargetModuleFolder>
+    <!-- A module plugin (PluginHostFolder = its host module's folder name, set in the plugin's .csproj) deploys
+         inside its host module: Modules\<HostFolder>\Plugins\<Project>\ (found there by the plugin loader) -->
+    <TargetModuleFolder Condition="'$(PluginHostFolder)' != ''">$(MainProjectBinRoot)Modules\$(PluginHostFolder)\Plugins\$(ProjectName)\</TargetModuleFolder>
   </PropertyGroup>
 
   <!--

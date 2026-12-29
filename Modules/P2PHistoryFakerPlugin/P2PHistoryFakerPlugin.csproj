@@ -8,17 +8,23 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <Configurations>Debug;Release;TrackerDebug;ClientDebug;NodeTracker1Debug;NodeTracker2Debug;NodeClient1Debug;NodeClient2Debug;NodeTrackerSwarm</Configurations>
     <Version>1.0.0.0</Version>
+    <!-- deployed into the host module: Modules\P2PModule\Plugins\P2PHistoryFakerPlugin\ (Modules\Directory.Build.targets) -->
+    <PluginHostFolder>P2PModule</PluginHostFolder>
   </PropertyGroup>
 
-  <!-- A plugin of the P2P module (see ProcessorApplication/Infrastructure/Plugins): deployed to Modules\P2PHistoryFakerPlugin\
-       next to plugin.json; loaded only when P2P:Plugins:HistoryFaker:Enabled is true and the environment is listed in plugin.json. -->
+  <!-- A plugin of the P2P module (see ProcessorApplication/Infrastructure/Plugins): deployed with plugin.json to
+       Modules\P2PModule\Plugins\P2PHistoryFakerPlugin\; loaded only when P2P:Plugins:HistoryFaker:Enabled is true and the
+       environment is listed in plugin.json. -->
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <!-- The Razor SDK does not take plugin.json as content by itself: copy it explicitly (whatever the SDK's globs did) -->
   <ItemGroup>
-    <Content Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Remove="plugin.json" />
+    <None Remove="plugin.json" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -16,9 +16,9 @@
     <h3 class="sm-h">Node graph <span class="aux">(viewer 0.1)</span></h3>
     <p class="aux">Lines are direct links; each half is coloured by the rating its end gives the other (green above 0, grey near 0,
         red below; fainter = less certain), and its length follows the average rating (short when trusted, up to 10× when distrusted).
-        Hover near a node to see the nodes it rates without a link (ghost lines); hover a line for the numbers, click a ghost line to
-        keep it shown (click again to drop it). Drag nodes, drag the background to pan, wheel to zoom. Click a node to keep its rating
-        badges shown.</p>
+        The dot (knot) at each end of a line is that end's rating: hover it to see the badge, click it to keep the badge shown.
+        Hover near a node to see the nodes it rates without a link (ghost lines); click a ghost line to keep it shown (click again to drop it).
+        Drag nodes, drag the background to pan, wheel to zoom.</p>
     <div class="sm-graph-bar">
         <label><input type="checkbox" id="smAllBlobs" /> rating badges on every line</label>
         <button type="button" id="smFit" class="btn">Fit</button>
@@ -208,6 +208,8 @@
         let reports = new Map();          // id -> status
         let direct = [];                  // [a, b] pairs
         const pinned = new Set();         // "a>b" ghost relations kept shown
+        const pinnedKnots = new Set();    // "a>b" rating badges kept shown (a's opinion of b)
+        let hoverKnot = null, knotKey = null, knotUntil = 0;
         let view = { s: 1, ox: 0, oy: 0 }, fitted = false;
         let mouse = null, drag = null, pan = null, hoverNode = null, ghostSrc = null, ghostUntil = 0, hoverEdge = null, selected = null;
         let raf = 0, alive = true;
@@ -334,13 +336,24 @@
             ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
         }
         // rating badge of a -> b, near a's end, beside the line (leader line to the line)
-        function badge(a, b, o) {
-            if (!o) return;
+        // knot = point on the line near a's end; badge centre = off the line (left side, seen from a)
+        function knotGeom(a, b) {
             const [ax, ay] = toScreen(a.x, a.y), [bx, by] = toScreen(b.x, b.y);
             const dx = bx - ax, dy = by - ay, d = Math.max(1, Math.hypot(dx, dy)), ux = dx / d, uy = dy / d;
-            const along = Math.min(R * view.s + 26, d * 0.35);
-            const px = ax + ux * along, py = ay + uy * along;             // point on the line
-            const cx = px - uy * 26, cy = py + ux * 26;                   // badge centre, off the line (left side)
+            const along = Math.min(R * Math.max(0.6, Math.min(1.4, view.s)) + 22, d * 0.35);
+            const px = ax + ux * along, py = ay + uy * along;
+            return { px, py, cx: px - uy * 30, cy: py + ux * 30 };
+        }
+        function knot(a, b, o) {
+            if (!o || !a || !b) return;
+            const g = knotGeom(a, b), k = a.id + ">" + b.id, on = pinnedKnots.has(k) || hoverKnot === k;
+            ctx.beginPath(); ctx.arc(g.px, g.py, on ? 5 : 4, 0, Math.PI * 2);
+            ctx.fillStyle = colorFor(o, 1); ctx.fill();
+            ctx.strokeStyle = pinnedKnots.has(k) ? fg() : "#fff"; ctx.lineWidth = pinnedKnots.has(k) ? 2 : 1; ctx.stroke();
+        }
+        function badge(a, b, o) {
+            if (!o || !a || !b) return;
+            const { px, py, cx, cy } = knotGeom(a, b);
             line(px, py, cx, cy, "rgba(128,128,128,.7)", 1);
             const sat = [[o.d, "rgb(230,126,34)", -2.6], [1 - o.u, "rgb(46,160,67)", -0.55], [o.u, "rgb(23,162,184)", 1.57]];
             for (const [v, col, ang] of sat) {
@@ -360,8 +373,8 @@
             const r = canvas.getBoundingClientRect();
             ctx.clearRect(0, 0, r.width, r.height);
             const ghosts = visibleGhosts();
-            const showBadge = (a, b) => root.querySelector("#smAllBlobs").checked || a === hoverNode || b === hoverNode ||
-                a === selected || b === selected || (hoverEdge && hoverEdge.a === a && hoverEdge.b === b) || (hoverEdge && hoverEdge.a === b && hoverEdge.b === a);
+            if (knotKey && hoverKnot !== knotKey && performance.now() > knotUntil) knotKey = null;
+            const showBadge = (a, b) => root.querySelector("#smAllBlobs").checked || pinnedKnots.has(a + ">" + b) || knotKey === a + ">" + b;
             // direct links: each half coloured by its end's rating
             for (const [ia, ib] of direct) {
                 const a = nodes.get(ia), b = nodes.get(ib);
@@ -389,9 +402,13 @@
                 ctx.fillText(n.id.replace(/^swarm-0*/, ""), x, y);
                 if (n === nodes.get(hoverNode)) { ctx.beginPath(); ctx.arc(x, y, HOVER * Math.max(0.6, Math.min(1.4, view.s)), 0, Math.PI * 2); ctx.strokeStyle = "rgba(128,128,128,.35)"; ctx.lineWidth = 1; ctx.stroke(); }
             }
-            // badges on top
-            for (const [ia, ib] of direct) if (showBadge(ia, ib)) { badge(nodes.get(ia), nodes.get(ib), op(ia, ib)); badge(nodes.get(ib), nodes.get(ia), op(ib, ia)); }
-            for (const e of ghosts) if (e.pinned || (hoverEdge && hoverEdge.ghost && hoverEdge.a === e.a && hoverEdge.b === e.b)) badge(nodes.get(e.a), nodes.get(e.b), op(e.a, e.b));
+            // knots at both ends (only where that end has an opinion), then badges on top
+            const ends = [];
+            for (const [ia, ib] of direct) ends.push([ia, ib], [ib, ia]);
+            for (const e of ghosts) ends.push([e.a, e.b], [e.b, e.a]);
+            lastEnds = ends.filter(([a, b]) => op(a, b) && nodes.get(a) && nodes.get(b));
+            for (const [a, b] of lastEnds) knot(nodes.get(a), nodes.get(b), op(a, b));
+            for (const [a, b] of lastEnds) if (showBadge(a, b)) badge(nodes.get(a), nodes.get(b), op(a, b));
             return ghosts;
         }
 
@@ -433,7 +450,17 @@
         }
 
         // ---------------- loop & input ----------------
-        let lastGhosts = [];
+        let lastGhosts = [], lastEnds = [];
+        function knotAt(sx, sy) {
+            let best = null, bd = 8;
+            for (const [a, b] of lastEnds) {
+                const g = knotGeom(nodes.get(a), nodes.get(b)), k = a + ">" + b;
+                let d = Math.hypot(sx - g.px, sy - g.py);
+                if (knotKey === k) d = Math.min(d, Math.hypot(sx - g.cx, sy - g.cy) - 14);   // the shown badge keeps it alive
+                if (d < bd) { bd = d; best = k; }
+            }
+            return best;
+        }
         function frame() {
             if (!alive) return;
             if (!document.body.contains(canvas)) { alive = false; return; }
@@ -448,16 +475,25 @@
             const hn = nodeAt(sx, sy, HOVER * Math.max(0.6, Math.min(1.4, view.s)));
             if (hn) { hoverNode = hn.id; ghostSrc = hn.id; ghostUntil = performance.now() + GHOST_HIDE_MS; }
             else hoverNode = null;
-            hoverEdge = edgeAt(sx, sy, lastGhosts);
+            hoverKnot = knotAt(sx, sy);
+            if (hoverKnot) {
+                knotKey = hoverKnot; knotUntil = performance.now() + GHOST_HIDE_MS;
+                const [ka] = hoverKnot.split(">"); if (ghostSrc === ka) ghostUntil = performance.now() + GHOST_HIDE_MS;
+            }
+            hoverEdge = hoverKnot ? null : edgeAt(sx, sy, lastGhosts);
             if (hoverEdge && hoverEdge.ghost) ghostUntil = performance.now() + GHOST_HIDE_MS;
-            if (hoverEdge) {
+            if (hoverKnot) {
+                const [ka, kb] = hoverKnot.split(">");
+                tip.innerHTML = opText(ka, kb) + `<div class="k">${pinnedKnots.has(hoverKnot) ? "badge pinned - click to drop" : "click to keep the badge shown"}</div>`;
+                tip.style.display = ""; tip.style.left = Math.min(sx + 14, canvas.clientWidth - 350) + "px"; tip.style.top = (sy + 14) + "px";
+            } else if (hoverEdge) {
                 tip.innerHTML = opText(hoverEdge.a, hoverEdge.b) + (hoverEdge.ghost ? "" : opText(hoverEdge.b, hoverEdge.a)) +
                     (hoverEdge.ghost ? `<div class="k">${pinned.has(hoverEdge.a + ">" + hoverEdge.b) ? "pinned - click to drop" : "no direct link - click to keep it shown"}</div>` : "");
                 tip.style.display = ""; tip.style.left = Math.min(sx + 14, canvas.clientWidth - 350) + "px"; tip.style.top = (sy + 14) + "px";
             } else tip.style.display = "none";
-            canvas.style.cursor = hoverEdge ? "pointer" : nodeAt(sx, sy, R * 1.4) ? "grab" : "default";
+            canvas.style.cursor = hoverKnot || hoverEdge ? "pointer" : nodeAt(sx, sy, R * 1.4) ? "grab" : "default";
         });
-        canvas.addEventListener("mouseleave", () => { hoverNode = null; hoverEdge = null; tip.style.display = "none"; });
+        canvas.addEventListener("mouseleave", () => { hoverNode = null; hoverEdge = null; hoverKnot = null; tip.style.display = "none"; });
         canvas.addEventListener("mousedown", ev => {
             const [sx, sy] = pos(ev);
             const n = nodeAt(sx, sy, R * 1.4 * Math.max(0.6, Math.min(1.4, view.s)));
@@ -469,11 +505,13 @@
             if (drag) { if (!drag.moved) selected = selected === drag.node.id ? null : drag.node.id; drag = null; return; }
             if (pan) {
                 if (!pan.moved) {
-                    if (hoverEdge && hoverEdge.ghost) {
+                    if (hoverKnot) {
+                        if (pinnedKnots.has(hoverKnot)) pinnedKnots.delete(hoverKnot); else pinnedKnots.add(hoverKnot);
+                    } else if (hoverEdge && hoverEdge.ghost) {
                         const k = hoverEdge.a + ">" + hoverEdge.b;
                         if (pinned.has(k)) pinned.delete(k); else pinned.add(k);
                         root.querySelector("#smGraphInfo").textContent = `${reports.size} nodes, ${direct.length} direct links, ${pinned.size} pinned`;
-                    } else if (!hoverEdge) selected = null;
+                    } else if (!hoverEdge) selected = null;   // background click: deselect (pins stay)
                 }
                 pan = null;
             }

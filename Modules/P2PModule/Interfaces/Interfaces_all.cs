@@ -64,6 +64,8 @@ public interface IMeshManagementService
     /// <summary>The links this node keeps alive and checks: its mesh slots (a tracker + the oldest outbound links,
     /// up to TargetOutboundConnections). Links opened for consensus, deltas or pulls are not among them.</summary>
     HashSet<string> GetCaredForNodeIds();
+    /// <summary>Closes outbound links that are not mesh slots once no session is running; returns how many.</summary>
+    Task<int> TrimExtraLinksAsync();
     Task<bool> SendHeartbeatAsync(string nodeId, int timeoutSeconds = 5);
     Task<bool> CheckEndpointsALiveAsync(string nodeId);
 }

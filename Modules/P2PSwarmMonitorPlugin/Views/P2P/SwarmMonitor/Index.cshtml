@@ -220,7 +220,8 @@
 
     function makeGraph(root) {
         const host = root.querySelector("#smGraph"), tip = root.querySelector("#smTip"), info = root.querySelector("#smGraphInfo");
-        const R = 13, L0 = 120, HIDE_MS = 1000;
+        const R = 13, L0 = 150, HIDE_MS = 1000;
+        const degree = new Map();         // direct links per node: a busy node's springs are weaker each
         const nodes = new Map();          // real nodes (in the simulation): id -> {id, x, y, ...}
         const ghostNodes = new Map();     // drawn only: id -> {id, x, y}
         let reports = new Map(), direct = [], linkObjs = new Map(), topoKey = "";
@@ -246,6 +247,8 @@
             const r = v.reduce((x, y) => x + y, 0) / v.length;
             return r >= 0 ? L0 * (1 - 0.5 * r / 100) : L0 * Math.pow(10, -r / 100);
         }
+        // spring strength: 0.35 / links of the less linked end (d3 default: 1 / that), so densely linked nodes do not collapse
+        const linkStrength = l => 0.35 / Math.max(1, Math.min(degree.get(idOf(l.source)) || 1, degree.get(idOf(l.target)) || 1));
         function hashAngle(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 360) * Math.PI / 180; }
         const idOf = v => typeof v === "object" ? v.id : v;
         const isDirect = (a, b) => linkObjs.has(a < b ? a + "|" + b : b + "|" + a);
@@ -275,12 +278,14 @@
                     keep.set(k, l); direct.push([idOf(l.source), idOf(l.target)]);
                 }
             linkObjs = keep;
+            degree.clear();
+            for (const [a, b] of direct) { degree.set(a, (degree.get(a) || 0) + 1); degree.set(b, (degree.get(b) || 0) + 1); }
             const key = [...nodes.keys()].sort().join(",") + "#" + [...keep.keys()].sort().join(",");
             const lengths = [...keep.values()].map(l => restLength(idOf(l.source), idOf(l.target)));
             const changed = [...keep.values()].some((l, i) => !l.len || Math.abs(l.len - lengths[i]) > l.len * 0.1);
             [...keep.values()].forEach((l, i) => l.len = lengths[i]);
             if (key !== topoKey) { topoKey = key; fg.graphData({ nodes: [...nodes.values()], links: [...keep.values()] }); }
-            else if (changed) { fg.d3Force("link").distance(l => l.len || L0); fg.d3ReheatSimulation(); }
+            else if (changed) { fg.d3Force("link").distance(l => l.len || L0).strength(linkStrength); fg.d3ReheatSimulation(); }
             setInfo();
             if (!fitted && nodes.size) { fitted = true; setTimeout(() => fg && fg.zoomToFit(600, 50), 2500); }
         }
@@ -498,8 +503,8 @@
                 .onNodeDrag(() => { dragging = true; })
                 .onNodeDragEnd(n => { dragging = false; n.fx = undefined; n.fy = undefined; })
                 .cooldownTime(20000);
-            fg.d3Force("link").distance(l => l.len || L0).strength(0.6);
-            fg.d3Force("charge").strength(-260);
+            fg.d3Force("link").distance(l => l.len || L0).strength(linkStrength);
+            fg.d3Force("charge").strength(-420).distanceMax(900);
             new ResizeObserver(() => fg && alive && fg.width(host.clientWidth).height(host.clientHeight)).observe(host);
             if (pending) { const p = pending; pending = null; update(p); }
         }).catch(err => { info.textContent = "graph library not loaded: " + err.message; });

@@ -94,6 +94,14 @@ public class MeshOrchestratorService : BackgroundService
                 // 1. Run low-latency watchdog tasks (Relay/Reputation Pruning)
                 await EnforceTopologyWatchdogAsync();
 
+                // 1b. Close links that were opened for a session / delta / pull and are not mesh slots (every 30 s;
+                // deep maintenance runs only every 5 minutes, which can fall inside the next session every time)
+                if (now - _lastTrimTime >= TimeSpan.FromSeconds(30))
+                {
+                    _lastTrimTime = now;
+                    await _management.TrimExtraLinksAsync();
+                }
+
                 // 2. Run heavier scheduled maintenance tasks periodically (every 5 minutes)
                 if (now - _lastDeepMaintenanceTime >= _deepMaintenanceInterval)
                 {
@@ -275,6 +283,8 @@ public class MeshOrchestratorService : BackgroundService
     /// <summary>
     /// Executes fine-grained scheduled peer discovery, partition rotation, and dirty memory sync writebacks.
     /// </summary>
+    private DateTime _lastTrimTime = DateTime.UtcNow;
+
     private async Task PerformDeepMeshMaintenanceAsync(CancellationToken stoppingToken)
     {
         _logger.LogDebug("[P2P Mesh] Running scheduled deep topology maintenance...");

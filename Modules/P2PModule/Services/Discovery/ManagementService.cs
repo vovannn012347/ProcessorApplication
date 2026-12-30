@@ -37,6 +37,14 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     private readonly IConsensusStore _consensusStore;
     private readonly IConsensusMergeEngine _mergeEngine;
     private readonly IConsensusSessionManager _sessions;
+    private readonly IGenericChannelSyncService _channelSync;
+
+    // Extra-link trimming: links opened for a consensus session, a delta or a pull are dialled as "outbound" too,
+    // and gossip keeps them from ever going idle, so after a session every node stayed linked to most of the swarm.
+    // They are closed once the node has been out of a session for ExtraLinkQuietPeriod.
+    private static readonly TimeSpan ExtraLinkQuietPeriod = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ExtraLinkMinAge = TimeSpan.FromMinutes(2);
+    private DateTime _lastBusyUtc = DateTime.UtcNow;
 
     private Timer? _heartbeatTimer;
     private IDisposable? _settingsChangeListener;
@@ -59,9 +67,11 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
        IPeerTracker peerTracker,
        IConsensusStore consensusStore,
        IConsensusMergeEngine mergeEngine,
-       IConsensusSessionManager sessions)
+       IConsensusSessionManager sessions,
+       IGenericChannelSyncService channelSync)
     {
         _sessions = sessions;
+        _channelSync = channelSync;
         _identity = identity;
         _peerTracker = peerTracker;
         _consensusStore = consensusStore;
@@ -250,6 +260,34 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                 }
             }
         }
+    }
+
+    /// <summary>Closes the outbound links that are not mesh slots (GetCaredForNodeIds): the ones dialled for a consensus
+    /// session, a delta or a pull. Only links this node dialled and the other side did not (no "inbound" mark) are closed,
+    /// so another node's slot is never cut; relayed / temporary links, fresh links and anything while a session or a
+    /// channel walk runs are left alone.</summary>
+    public async Task<int> TrimExtraLinksAsync()
+    {
+        var now = DateTime.UtcNow;
+        if (_sessions.IsBusy() || _channelSync.GetActiveWalkChannelIds().Count > 0) { _lastBusyUtc = now; return 0; }
+        if (now - _lastBusyUtc < ExtraLinkQuietPeriod) return 0;
+
+        var cared = GetCaredForNodeIds();
+        var extra = _connectionManager.GetActiveConnections()
+            .Where(c => c?.NodeId != null &&
+                        c.ConnectionTypes.Contains(OutboundConnectionType) &&
+                        c.ConnectionTypes.All(t => t == OutboundConnectionType) &&   // not inbound / temporary / relay
+                        !cared.Contains(c.NodeId) &&
+                        now - c.ConnectedAt >= ExtraLinkMinAge)
+            .Select(c => c.NodeId)
+            .ToList();
+        if (extra.Count == 0) return 0;
+
+        foreach (var nodeId in extra)
+            await _connectionManager.KillConnectionAsync(nodeId, "extra link closed: not a mesh slot (TargetOutboundConnections) and no session running");
+        _logger.LogInformation("[P2P Mesh Management] Closed {Count} extra link(s) after the session: {Nodes}. Kept mesh slots: {Kept}.",
+            extra.Count, string.Join(", ", extra), string.Join(", ", cared));
+        return extra.Count;
     }
 
     public async Task<bool> DiscoverNewConsensus()

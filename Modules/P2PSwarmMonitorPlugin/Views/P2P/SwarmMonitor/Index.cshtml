@@ -16,7 +16,8 @@
     <h3 class="sm-h">Node graph <span class="aux">(viewer 0.1)</span></h3>
     <p class="aux">Lines are direct links; each half is coloured by the rating its end gives the other (green above 0, grey near 0,
         red below; fainter = less certain), and its length follows the average rating (short when trusted, up to 10× when distrusted).
-        The dot (knot) at each end of a line is that end's rating: hover it to see the badge, click it to keep the badge shown.
+        The dot (knot) at each end of a line is that end's rating; its badge shows the rating (centre) and
+        b / d / u (green / orange / teal dots, b + d + u = 1): hover it to see the badge, click it to keep the badge shown.
         Hover near a node to see the nodes it rates without a link (ghost lines); click a ghost line to keep it shown (click again to drop it).
         Drag nodes, drag the background to pan, wheel to zoom.</p>
     <div class="sm-graph-bar">
@@ -337,7 +338,7 @@
         function badge(a, b, o) {
             const { px, py, cx, cy } = knotGeom(a, b);
             line(px, py, cx, cy, "rgba(128,128,128,.7)", 1);
-            const sat = [[o.d, "rgb(230,126,34)", -2.6], [1 - o.u, "rgb(46,160,67)", -0.55], [o.u, "rgb(23,162,184)", 1.57]];
+            const sat = [[o.d, "rgb(230,126,34)", -2.6], [o.b, "rgb(46,160,67)", -0.55], [o.u, "rgb(23,162,184)", 1.57]];   // d, b, u
             ctx.textAlign = "center"; ctx.textBaseline = "middle";
             for (const [v, col, ang] of sat) {
                 const sx = cx + Math.cos(ang) * 15, sy = cy + Math.sin(ang) * 15;
@@ -438,9 +439,11 @@
         function opText(a, b) {
             const o = op(a, b);
             if (!o) return `<div><b>${esc(a)} → ${esc(b)}</b>: no opinion</div>`;
-            return `<div><b>${esc(a)} → ${esc(b)}</b>: rating <b>${o.r}</b><br>` +
-                `<span class="k">belief</span> ${o.b} · <span class="k">distrust</span> ${o.d} · <span class="k">uncertainty</span> ${o.u} · ` +
-                `<span class="k">certainty</span> ${(1 - o.u).toFixed(3)}<br><span class="k">evidence</span> +${o.for} / −${o.against}</div>`;
+            // b + d + u = 1; rating = 100 (b - d); positive evidence enters b damped: 10 ln(1 + r / 10)
+            const damped = 10 * Math.log(1 + (o.for || 0) / 10);
+            return `<div><b>${esc(a)} → ${esc(b)}</b>: rating <b>${o.r}</b> <span class="k">= 100 (b − d)</span><br>` +
+                `<span class="k">b</span> ${o.b} · <span class="k">d</span> ${o.d} · <span class="k">u</span> ${o.u}<br>` +
+                `<span class="k">evidence</span> +${o.for} <span class="k">(${damped.toFixed(2)} after damping)</span> / −${o.against}</div>`;
         }
         function showTip(html, sx, sy) {
             tip.innerHTML = html; tip.style.display = "";

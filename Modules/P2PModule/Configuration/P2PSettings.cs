@@ -106,6 +106,14 @@ public class RatingSettings
     public double UnprovenAccusationWeight { get; set; } = 5;
     /// <summary>w_stake: evidence against the accuser per unproven accusation, times (0.5 + 0.5 u_accuser).</summary>
     public double AccuserStake { get; set; } = 1;
+    /// <summary>
+    /// Slander line: a source's reported rating counts as a lie on a node when it is further than
+    /// max(SlanderThreshold, 3 x MAD) from the median of the other voters' reports on that node (rating scale -100..100).
+    /// </summary>
+    public double SlanderThreshold { get; set; } = 50;
+    /// <summary>Evidence against a slanderer per lie: (distance from the median - line) / SlanderExcessScale, so a
+    /// report just over the line costs ~0 and a +60 node reported at -96 (106 over the line) costs ~2.1.</summary>
+    public double SlanderExcessScale { get; set; } = 50;
     /// <summary>λ_r: decay of evidence for, per day.</summary>
     public double PositiveDecayPerDay { get; set; } = 0.02;
     /// <summary>λ_s: decay of evidence against, per day.</summary>

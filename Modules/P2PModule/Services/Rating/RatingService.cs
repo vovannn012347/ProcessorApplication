@@ -63,6 +63,10 @@ public interface IRatingService
     /// </summary>
     void ApplyBurnBothEndsAccusation(string accuserNodeId, string accusedNodeId, int accusations, string reason);
 
+    /// <summary>Removes every report a node gave us (a source caught slandering): the damage to its victims goes at once.
+    /// Returns how many subjects had a report from it.</summary>
+    int DropReportsFrom(string reporterId, string reason);
+
     /// <summary>Our opinion: own evidence plus (optionally) other nodes' discounted reports.</summary>
     TrustOpinion GetOpinion(string nodeId, bool includeReports = true);
 
@@ -708,6 +712,27 @@ public class RatingService : IRatingService
     /// Whether a node's word counts with us: the access rules' "vote" right, judged on the trust we computed for it
     /// without reports (own evidence or a chain of bundles), so the check does not recurse into the rating.
     /// </summary>
+    public int DropReportsFrom(string reporterId, string reason)
+    {
+        if (string.IsNullOrEmpty(reporterId)) return 0;
+        int dropped = 0;
+        foreach (var subjectId in _peerTracker.GetEvidenceNodeIds())
+        {
+            double before = 0, after = 0; bool had = false;
+            _peerTracker.UpdateEvidence(subjectId, st =>
+            {
+                before = OpinionLocked(subjectId, st, true).Rating;
+                had = st.Reports.Remove(reporterId);
+                after = OpinionLocked(subjectId, st, true).Rating;
+                return after;
+            });
+            if (!had) continue;
+            dropped++;
+            if (Math.Abs(after - before) > 0.05) Log(subjectId, "ReportDropped", reason, reporterId, 0, 0, before, after);
+        }
+        return dropped;
+    }
+
     private bool MayVouch(string nodeId, TrustOpinion trust)
     {
         if (IsSelf(nodeId)) return true;

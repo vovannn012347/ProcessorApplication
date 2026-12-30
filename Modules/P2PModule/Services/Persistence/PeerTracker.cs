@@ -37,6 +37,8 @@ public interface IPeerTracker
     /// node's new rating, which is cached as TrustScore. Creates the state if missing. Written to disk with the next flush.
     /// </summary>
     void UpdateEvidence(string nodeId, Func<NodePersistentState, double> mutate);
+    /// <summary>Ids of all nodes we keep evidence / reports for.</summary>
+    IReadOnlyCollection<string> GetEvidenceNodeIds();
     void RemovePeer(string nodeId);
 
     // New API Methods added for explicit Epoch Vector manipulation and querying
@@ -482,6 +484,8 @@ public class PeerTracker : IPeerTracker, IDisposable, IAsyncDisposable
         }
     }
 
+
+    public IReadOnlyCollection<string> GetEvidenceNodeIds() => _nodeIndex.Keys.ToList();
 
     public void UpdateEvidence(string nodeId, Func<NodePersistentState, double> mutate)
     {

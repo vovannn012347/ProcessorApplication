@@ -157,49 +157,70 @@ public sealed class ConsensusObservationLedger
         }
     }
 
-    // nodeId -> source -> reported trust score; source -> subjects it was an outlier on
-    private readonly Dictionary<string, Dictionary<string, double>> _trust = new(StringComparer.OrdinalIgnoreCase);
+    // nodeId -> source -> (reported trust score, whether that source may vote); source -> subjects it lied about
+    private readonly Dictionary<string, Dictionary<string, (double Trust, bool Votes)>> _trust = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _outliers = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Records a source's trust score for a node. Once at least two OTHER sources reported the same node, a source
-    /// further than <paramref name="threshold"/> from their median is an outlier on that node. Returns the sources
-    /// that became outliers on a new subject, with how many subjects they are outliers on now.
-    /// </summary>
     private readonly Dictionary<string, HashSet<string>> _compared = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _flagged = new(StringComparer.OrdinalIgnoreCase);
+    // nodeId -> our own rating of it (only when we have evidence of our own); source -> lie size collected before the flag
+    private readonly Dictionary<string, double> _own = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, double> _pendingExcess = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A slander finding: Excess = how far past the line the lie(s) went, summed; NewlyFlagged = the source just
+    /// crossed the pattern line (its reports should be dropped), otherwise one more lie by an already flagged source.</summary>
+    public readonly record struct SlanderFinding(string Source, int Subjects, double Value, double Median, double Excess, bool NewlyFlagged);
+
+    public bool IsFlagged(string source) { lock (_lock) return _flagged.Contains(source); }
 
     /// <summary>
-    /// Records a source's trust score for a node and returns the sources that have just crossed the slander line:
-    /// - on a node at least two OTHER sources reported (with an opinion, i.e. not 0), it is further than max(threshold = 50, 3 x the others' median
-    ///   absolute deviation) from their median (honest nodes disagree a little: local penalties, decay, timing);
-    /// - and that happened on at least 3 nodes AND on at least 30 % of the nodes it could be compared on.
-    /// Each source is returned once per session.
+    /// Records a source's trust score for a node. A report is a lie on that node when:
+    /// - at least two OTHER sources that may vote reported it (non-voters' reports count for nothing, so they don't set
+    ///   the median either), and the report is further than max(threshold, 3 x their MAD) from their median;
+    /// - and our own observation does not back it: when we have evidence of our own about the node and the report is
+    ///   within the line of OUR rating, it is a minority that agrees with us (a node misbehaving only towards some
+    ///   peers), not a lie.
+    /// A source is flagged once it lied on at least 3 nodes AND on at least 30 % of the nodes it could be compared on
+    /// (a witness of a targeted attack differs on the few attackers, a slanderer on a third of everyone).
+    /// Returns the flag (with the lies so far) once, then each further lie of a flagged source.
     /// </summary>
-    public List<(string Source, int Subjects, double Value, double Median)> ObserveTrust(string nodeId, string source, double trust, double threshold = 50)
+    public List<SlanderFinding> ObserveTrust(string nodeId, string source, double trust, bool sourceVotes, double? ownRating, double threshold = 50)
     {
-        var result = new List<(string, int, double, double)>();
+        var result = new List<SlanderFinding>();
         if (string.IsNullOrEmpty(source)) return result;
         // 0 is the score of a record nobody has rated yet ("no opinion"), not a claim: honest 20-node runs had
         // 0 next to medians of ~40 and were reported as slander
         if (trust == 0) return result;
         lock (_lock)
         {
-            if (!_trust.TryGetValue(nodeId, out var bySource)) _trust[nodeId] = bySource = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            bySource[source] = trust;
+            if (ownRating.HasValue) _own[nodeId] = ownRating.Value;
+            if (!_trust.TryGetValue(nodeId, out var bySource)) _trust[nodeId] = bySource = new(StringComparer.OrdinalIgnoreCase);
+            bySource[source] = (trust, sourceVotes);
             if (bySource.Count < 3) return result;
-            foreach (var (src, value) in bySource)
+            _own.TryGetValue(nodeId, out var own);
+            bool haveOwn = _own.ContainsKey(nodeId);
+            foreach (var (src, entry) in bySource)
             {
-                var others = bySource.Where(kv => !kv.Key.Equals(src, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).OrderBy(v => v).ToList();
+                var others = bySource.Where(kv => kv.Value.Votes && !kv.Key.Equals(src, StringComparison.OrdinalIgnoreCase))
+                                     .Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
+                if (others.Count < 2) continue;
                 double median = Median(others);
                 double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
+                double line = Math.Max(threshold, 3 * mad);
                 if (!_compared.TryGetValue(src, out var compared)) _compared[src] = compared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 compared.Add(nodeId);
-                if (Math.Abs(value - median) <= Math.Max(threshold, 3 * mad)) continue;
+                double dev = Math.Abs(entry.Trust - median);
+                if (dev <= line) continue;
+                if (haveOwn && Math.Abs(entry.Trust - own) <= line) continue;   // we saw the same: not a lie
                 if (!_outliers.TryGetValue(src, out var subjects)) _outliers[src] = subjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                subjects.Add(nodeId);
+                if (!subjects.Add(nodeId)) continue;
+                double excess = dev - line;
+                if (_flagged.Contains(src)) { result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, excess, false)); continue; }
+                _pendingExcess[src] = (_pendingExcess.TryGetValue(src, out var p) ? p : 0) + excess;
                 if (subjects.Count >= 3 && subjects.Count >= 0.3 * compared.Count && _flagged.Add(src))
-                    result.Add((src, subjects.Count, value, median));
+                {
+                    result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, _pendingExcess[src], true));
+                    _pendingExcess.Remove(src);
+                }
             }
         }
         return result;

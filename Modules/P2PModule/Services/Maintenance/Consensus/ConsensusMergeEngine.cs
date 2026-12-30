@@ -322,18 +322,38 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             // 2a. Trust scores are opinions, not signed facts: one source far from what the others report, on
             // several different nodes, is slander (or ballot stuffing). Settled by comparison, local evidence only.
             // Only the sender's OWN evidence is an opinion of its own (one step); a record without any says nothing
+            // A source already caught slandering this session: its reports are not taken in at all
             bool hasReport = senderOwnsReports && !string.IsNullOrEmpty(remoteNodeId) &&
-                             remoteNode.OwnFor + remoteNode.OwnAgainst + remoteNode.OwnTrap > 0.001;
+                             remoteNode.OwnFor + remoteNode.OwnAgainst + remoteNode.OwnTrap > 0.001 &&
+                             !operation.Observations.IsFlagged(remoteNodeId);
             if (hasReport)
                 _ratingService.RecordReport(remoteNodeId, nodeId, remoteNode.OwnFor, remoteNode.OwnAgainst, remoteNode.OwnTrap, "consensus");
             double reportedRating = hasReport ? ReportRating(remoteNode) : 0;
-            foreach (var (src, subjects, value, median) in hasReport
-                         ? operation.Observations.ObserveTrust(nodeId, remoteNodeId, reportedRating)
-                         : new List<(string Source, int Subjects, double Value, double Median)>())
+            var rcfg = _ratingSettings.CurrentValue;
+            double? ownRating = null;
+            if (hasReport)
             {
-                _logger.LogWarning("[Consensus Engine] {Source} reports trust scores far from what other sources report on {Subjects} nodes (e.g. {NodeId}: {Value} vs median {Median}). Penalizing; evidence kept.",
-                    src, subjects, nodeId, value, median);
-                _ratingService.Record(src, TrustEvent.Slander, $"trust reports far from the other reporters' median on {subjects} nodes");
+                var own = _ratingService.GetOwnEvidence(nodeId);
+                if (own.For + own.Against >= 1) ownRating = _ratingService.GetOpinion(nodeId, includeReports: false).Rating;
+            }
+            foreach (var f in hasReport
+                         ? operation.Observations.ObserveTrust(nodeId, remoteNodeId, reportedRating, _ratingService.MayVote(remoteNodeId), ownRating, Math.Max(1, rcfg.SlanderThreshold))
+                         : new List<ConsensusObservationLedger.SlanderFinding>())
+            {
+                string src = f.Source; int subjects = f.Subjects;
+                double weight = f.Excess / Math.Max(1, rcfg.SlanderExcessScale);
+                if (f.NewlyFlagged)
+                {
+                    int dropped = _ratingService.DropReportsFrom(src, "source caught slandering");
+                    _logger.LogWarning("[Consensus Engine] {Source} reports trust scores far from the other voters' median on {Subjects} nodes (e.g. {NodeId}: {Value} vs median {Median}). Penalty {Weight:F2} evidence against; its reports on {Dropped} node(s) dropped, the rest of this session ignored.",
+                        src, subjects, nodeId, f.Value, f.Median, weight, dropped);
+                }
+                else
+                    _logger.LogInformation("[Consensus Engine] {Source} (flagged slanderer) lied again on {NodeId}: {Value} vs median {Median}. Penalty {Weight:F2}.",
+                        src, nodeId, f.Value, f.Median, weight);
+                if (weight < 0.01) continue;
+                _ratingService.Record(src, TrustEvent.Slander, $"trust reports far from the other voters' median on {subjects} nodes", weight);
+                if (!f.NewlyFlagged) continue;
                 var srcNode = await GetWeightedNodeFromStagingHierarchyAsync(operation, src);
                 if (srcNode?.NodeData?.Identity != null && !string.IsNullOrEmpty(srcNode.NodeData.Identity.NodeId))
                     RefreshStagedOpinion(srcNode, operation);
@@ -343,8 +363,8 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                     SubjectNodeId = src,
                     ConsensusDate = operation.TargetDate,
                     DetectedByNodeId = _identity.NodeId,
-                    Reason = $"Trust scores (from the reporter's own evidence) far from the median of the other reporters (more than max(50, 3 x MAD)), on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence).",
-                    Details = new { example = nodeId, value, median },
+                    Reason = $"Trust scores (from the reporter's own evidence) far from the median of the other voters (more than max({rcfg.SlanderThreshold:F0}, 3 x MAD)) and not backed by our own evidence, on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence). Penalty {weight:F2}; its reports dropped.",
+                    Details = new { example = nodeId, value = f.Value, median = f.Median, excess = f.Excess },
                     PenalizedNodeIds = new List<string> { src },
                 }, _logger);
             }

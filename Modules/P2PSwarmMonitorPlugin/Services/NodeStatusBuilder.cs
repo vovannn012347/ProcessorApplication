@@ -23,7 +23,7 @@ public class ConsensusStatus
     public DateTime? LastFinishRealUtc { get; set; }
 }
 
-/// <summary>One node's opinion of another (subjective logic): rating = 100(b - d), certainty = 1 - u, evidence r / s.</summary>
+/// <summary>One node's opinion of another (subjective logic): b + d + u = 1, rating = 100(b - d), evidence r / s.</summary>
 public class OpinionInfo
 {
     public double R { get; set; }     // rating -100..100

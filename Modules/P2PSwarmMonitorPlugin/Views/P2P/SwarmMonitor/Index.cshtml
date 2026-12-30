@@ -15,7 +15,7 @@
 
     <h3 class="sm-h">Node graph <span class="aux">(viewer 0.1)</span></h3>
     <p class="aux">Lines are direct links; each half is coloured by the rating its end gives the other (green above 0, grey near 0,
-        red below; fainter = less certain), and its length follows the average rating (short when trusted, up to 10× when distrusted).
+        red below; fainter = higher u), and its length follows the average rating (short when trusted, up to 10× when distrusted).
         The dot (knot) at each end of a line is that end's rating; its badge shows the rating (centre) and
         b / d / u (green / orange / teal dots, b + d + u = 1): hover it to see the badge, click it to keep the badge shown.
         Hover near a node to see the nodes it rates without a link (ghost lines); click a ghost line to keep it shown (click again to drop it).
@@ -233,13 +233,12 @@
         let lastGhosts = [], lastEnds = [], fg = null, alive = true, pending = null, fitted = false;
 
         const op = (a, b) => reports.get(a)?.opinions?.[b] || null;
-        const certainty = o => o ? 1 - o.u : 0;
         function colorFor(o, alpha) {
             if (!o) return `rgba(150,150,150,${0.25 * alpha})`;
             const g = [150, 150, 150], to = o.r < 0 ? [192, 57, 43] : [46, 125, 50];
             const t = Math.min(1, Math.abs(o.r) / 60);
             const c = g.map((x, i) => Math.round(x + (to[i] - x) * t));
-            return `rgba(${c.join(",")},${(0.25 + 0.75 * certainty(o)) * alpha})`;
+            return `rgba(${c.join(",")},${(0.25 + 0.75 * (1 - o.u)) * alpha})`;   // fades with u
         }
         // short when trusted (0.5 L0 at +100), long when distrusted (10 L0 at -100); average of both ends if both rate
         function restLength(a, b) {

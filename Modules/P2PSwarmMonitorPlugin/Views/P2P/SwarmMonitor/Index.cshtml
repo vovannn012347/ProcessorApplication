@@ -2,14 +2,15 @@
     ViewData["Title"] = "Swarm monitor";
 }
 <div id="swarm-monitor-wrapper" data-script-id="p2p-swarm-monitor">
-    <p class="aux">Status of every node this node knows, gathered over the mesh (and directly over HTTP for nodes the mesh can't reach,
-        test stand only). Nodes answer only if the monitor plugin is enabled on them and their access rules let this node connect.
-        Settings: <span class="mono">P2P:Plugins:SwarmMonitor</span>.</p>
+    <p class="aux">Every node pushes its status to the collector node (<span class="mono">P2P:Plugins:SwarmMonitor:CollectorNodeId</span>)
+        over the mesh, relayed where there is no direct link, and directly over HTTP when the mesh can't carry it (test stand only).
+        On the collector this page shows the reports and the run's history; on any other node it asks every node when opened.
+        Nodes accept and answer only nodes their access rules let connect.</p>
 
     <div class="sm-bar">
         <span id="smSummary" class="mono">gathering…</span>
         <label class="sm-auto"><input type="checkbox" id="smAuto" checked /> refresh every 5 s</label>
-        <button type="button" id="smNow" class="btn"><i class="fa-solid fa-rotate"></i> Refresh now</button>
+        <button type="button" id="smNow" class="btn" title="Ask every node now instead of showing the pushed reports"><i class="fa-solid fa-rotate"></i> Ask all now</button>
     </div>
 
     <table class="t sm-table">
@@ -22,6 +23,13 @@
         </thead>
         <tbody id="smRows"></tbody>
     </table>
+
+    <div id="smHistoryBlock" style="display:none">
+        <h3 class="sm-h">How the others rate each node, over the run</h3>
+        <p class="aux">Median of the ratings the other nodes give it, by history time (from the collector's record,
+            <span id="smHistoryInfo" class="mono"></span>). Lines that end below 0 are red; hover a line for the node.</p>
+        <svg id="smChart" viewBox="0 0 900 260" style="width:100%;max-width:900px;height:auto"></svg>
+    </div>
 
     <h3 class="sm-h">Who rates whom</h3>
     <p class="aux">Row: the observing node. Column: the node it rates. Red below 0, blue above, grey near 0; empty where the observer
@@ -80,9 +88,13 @@
         const nodes = snap.nodes || [];
         const reached = nodes.filter(n => n.status);
         const via = {}; nodes.forEach(n => via[n.via] = (via[n.via] || 0) + 1);
+        const mode = snap.mode === "collector" ? `collector ${snap.monitor}, pushed every ${snap.pushIntervalSeconds} s`
+            : `asked by ${snap.monitor}${snap.collector ? ` (collector is ${snap.collector}: open its page for the pushed reports)` : ""}`;
         root.querySelector("#smSummary").textContent =
-            `monitor ${snap.monitor} · ${reached.length} of ${nodes.length} reached (` +
+            `${mode} · ${reached.length} of ${nodes.length} reporting (` +
             Object.entries(via).map(([k, v]) => `${v} ${k}`).join(", ") + `) · ${fmtTime(snap.gatheredUtc)}:${(snap.gatheredUtc || "").substring(17, 19)} UTC`;
+        root.querySelector("#smHistoryBlock").style.display = snap.mode === "collector" ? "" : "none";
+        const staleAfter = (snap.pushIntervalSeconds || 10) * 3;
 
         // how others rate each node
         const seen = {};
@@ -104,7 +116,9 @@
             const below = Object.values(s.ratings || {}).filter(v => v < 0).length;
             return `<tr>
                 <td class="mono">${esc(s.nodeId)}${below ? `<br><span class="sm-bad">${below} below 0 here</span>` : ""}</td>
-                <td>${esc(n.via)} <span class="aux">${Math.round(n.millis)} ms</span></td>
+                <td>${esc(n.via)} ${n.ageSeconds != null
+                    ? `<span class="${n.ageSeconds > staleAfter ? "sm-bad" : "aux"}">${n.ageSeconds} s ago</span>`
+                    : `<span class="aux">${Math.round(n.millis)} ms</span>`}</td>
                 <td class="mono">${fmtTime(s.historyUtc)}${s.virtualTime ? ` <span class="aux">x${(+s.speed).toFixed(0)}</span>` : ""}</td>
                 <td class="mono">${esc(s.keyDay || "")}</td>
                 <td title="${esc((s.links || []).join(", "))}">${(s.links || []).length}</td>
@@ -137,18 +151,45 @@
             "</details>").join("") || '<span class="aux">none</span>';
     }
 
+    function renderHistory(root, h) {
+        const svg = root.querySelector("#smChart");
+        const pts = h.points || [];
+        root.querySelector("#smHistoryInfo").textContent = `${h.reports} reports, ${h.file}`;
+        if (pts.length < 2) { svg.innerHTML = '<text x="10" y="30" fill="currentColor" font-size="13">Not enough reports yet.</text>'; return; }
+        const W = 900, H = 260, L = 40, R = 10, T = 10, B = 28;
+        const t0 = new Date(pts[0].t).getTime(), t1 = new Date(pts[pts.length - 1].t).getTime();
+        const x = t => L + (W - L - R) * (new Date(t).getTime() - t0) / Math.max(1, t1 - t0);
+        const y = v => T + (H - T - B) * (100 - v) / 200;
+        let s = "";
+        [-100, -50, 0, 50, 100].forEach(v => s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-opacity="${v === 0 ? 0.45 : 0.12}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="currentColor" fill-opacity="0.6">${v}</text>`);
+        const days = [...new Set(pts.map(p => p.t.substring(0, 10)))];
+        days.forEach(d => { const xd = x(d + "T00:00:00Z"); if (xd >= L) s += `<line x1="${xd}" x2="${xd}" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity="0.1"/><text x="${xd + 3}" y="${H - 10}" font-size="10" fill="currentColor" fill-opacity="0.6">${d.substring(5)}</text>`; });
+        (h.nodes || []).forEach(n => {
+            const series = pts.filter(p => p.seen[n] != null).map(p => [x(p.t), y(p.seen[n]), p.seen[n]]);
+            if (series.length < 2) return;
+            const last = series[series.length - 1][2];
+            const bad = last < 0;
+            s += `<polyline fill="none" stroke="${bad ? "rgb(192,57,43)" : "currentColor"}" stroke-opacity="${bad ? 1 : 0.35}" stroke-width="2" points="${series.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ")}"><title>${esc(n)}: ${last}</title></polyline>`;
+            if (bad) s += `<text x="${series[series.length - 1][0] - 2}" y="${series[series.length - 1][1] - 4}" text-anchor="end" font-size="10" fill="rgb(192,57,43)">${esc(short(n))}</text>`;
+        });
+        svg.innerHTML = s;
+    }
+
     window.ModuleRegistry[SCRIPT_ID] = {
         timer: null,
         init: function (el) {
             const root = el || document.getElementById("swarm-monitor-wrapper");
             if (!root) return;
             this.dispose();
-            const load = (fresh) => fetch(`/P2P/SwarmMonitor/Data${fresh ? "?fresh=true" : ""}`, { headers: { "X-Requested-With": "XMLHttpRequest" } })
-                .then(r => r.json()).then(s => render(root, s))
-                .catch(e => root.querySelector("#smSummary").textContent = "gathering failed: " + e);
+            let ticks = 0;
+            const history = () => fetch("/P2P/SwarmMonitor/History", { headers: { "X-Requested-With": "XMLHttpRequest" } })
+                .then(r => r.json()).then(h => renderHistory(root, h)).catch(() => { });
+            const load = (ask) => fetch(`/P2P/SwarmMonitor/Data${ask ? "?ask=true" : ""}`, { headers: { "X-Requested-With": "XMLHttpRequest" } })
+                .then(r => r.json()).then(s => { render(root, s); if (s.mode === "collector" && (ticks++ % 6 === 0)) history(); })
+                .catch(e => root.querySelector("#smSummary").textContent = "loading failed: " + e);
             root.querySelector("#smNow").onclick = () => load(true);
             const tick = () => { if (root.querySelector("#smAuto").checked) load(false); };
-            load(true);
+            load(false);
             this.timer = setInterval(() => { if (!document.body.contains(root)) return this.dispose(); tick(); }, 5000);
         },
         dispose: function () { if (this.timer) { clearInterval(this.timer); this.timer = null; } }

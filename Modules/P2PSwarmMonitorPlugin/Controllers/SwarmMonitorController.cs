@@ -14,11 +14,16 @@ namespace P2PSwarmMonitorPlugin.Controllers;
 public class SwarmMonitorController : Controller
 {
     private readonly SwarmCollector _collector;
-    public SwarmMonitorController(SwarmCollector collector) => _collector = collector;
+    private readonly ReportStore _store;
+    public SwarmMonitorController(SwarmCollector collector, ReportStore store) { _collector = collector; _store = store; }
 
     [HttpGet]
     public IActionResult Index() => Request.IsAjaxRequest() ? PartialView() : View();
 
     [HttpGet]
-    public async Task<IActionResult> Data(bool fresh = false) => Json(await _collector.GatherAsync(fresh));
+    public async Task<IActionResult> Data(bool ask = false) => Json(await _collector.SnapshotAsync(ask));
+
+    /// <summary>Collector only: how the others rated each node over the run (history-time buckets).</summary>
+    [HttpGet]
+    public IActionResult History(int bucketMinutes = 60) => Json(_store.History(bucketMinutes));
 }

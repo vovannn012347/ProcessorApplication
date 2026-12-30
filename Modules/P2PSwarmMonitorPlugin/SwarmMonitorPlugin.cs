@@ -15,10 +15,11 @@ using ProcessorApplication.Infrastructure.Plugins;
 namespace P2PSwarmMonitorPlugin;
 
 /// <summary>
-/// Monitoring plugin of the P2P module: one page that gathers every node's status (time, consensus, links, its ratings
-/// of the others, today's penalties, recent warnings) over the mesh, with a direct HTTP fallback to nodes the mesh
-/// cannot reach (their advertised endpoints; loopback only - the test stand). A node answers status requests only when
-/// the plugin is enabled on it, and over the mesh only to nodes the access rules let connect.
+/// Monitoring plugin of the P2P module. Every node pushes its status (time, consensus, links, its ratings of the
+/// others, today's penalties, recent warnings) to one collector node over the mesh - relayed where there is no direct
+/// link - with a direct HTTP fallback (loopback endpoints only - the test stand). The collector shows them on one page
+/// and records the run (swarm_monitor/reports.jsonl). Without a collector the page asks every node when opened.
+/// Nodes accept / answer only nodes their access rules let connect.
 /// Settings: P2P:Plugins:SwarmMonitor (see MonitorSettings).
 /// </summary>
 public class SwarmMonitorPlugin : IModulePlugin
@@ -36,6 +37,7 @@ public class SwarmMonitorPlugin : IModulePlugin
         services.AddSingleton(warnings);
         services.AddSingleton<ILoggerProvider>(new RecentWarningsLoggerProvider(warnings));   // keeps the latest warnings for the status
         services.AddSingleton<NodeStatusBuilder>();
+        services.AddSingleton<ReportStore>();
         services.AddSingleton<SwarmCollector>();
         services.AddHostedService(sp => sp.GetRequiredService<SwarmCollector>());
         services.AddHttpClient(SwarmCollector.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(4));
@@ -50,6 +52,15 @@ public class SwarmMonitorPlugin : IModulePlugin
             if (ip == null || !System.Net.IPAddress.IsLoopback(ip)) { ctx.Response.StatusCode = 403; return; }
             var status = ctx.RequestServices.GetRequiredService<NodeStatusBuilder>().Build();
             await ctx.Response.WriteAsJsonAsync(status);
+        });
+        // HTTP push to the collector, for nodes the mesh can't carry: loopback callers only
+        endpoints.MapPost(SwarmCollector.HttpPushPath, async ctx =>
+        {
+            var ip = ctx.Connection.RemoteIpAddress;
+            if (ip == null || !System.Net.IPAddress.IsLoopback(ip)) { ctx.Response.StatusCode = 403; return; }
+            NodeStatus? status = null;
+            try { status = await ctx.Request.ReadFromJsonAsync<NodeStatus>(SwarmCollector.Json); } catch { }
+            ctx.Response.StatusCode = ctx.RequestServices.GetRequiredService<SwarmCollector>().AcceptHttpPush(status) ? 200 : 409;
         });
     }
 

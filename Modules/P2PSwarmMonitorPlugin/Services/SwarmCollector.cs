@@ -16,10 +16,12 @@ namespace P2PSwarmMonitorPlugin.Services;
 public class NodeReport
 {
     public string NodeId { get; set; } = string.Empty;
-    /// <summary>self, mesh, http or unreachable</summary>
+    /// <summary>self, mesh, http or unreachable (for pushed reports: how the last one arrived)</summary>
     public string Via { get; set; } = "unreachable";
     public string? Error { get; set; }
     public double Millis { get; set; }
+    /// <summary>Pushed reports: seconds since the collector received the last one.</summary>
+    public double? AgeSeconds { get; set; }
     public NodeStatus? Status { get; set; }
 }
 
@@ -27,20 +29,30 @@ public class SwarmSnapshot
 {
     public DateTime GatheredUtc { get; set; }
     public string Monitor { get; set; } = string.Empty;
+    /// <summary>collector (pushed reports), pull (asked on demand) </summary>
+    public string Mode { get; set; } = "pull";
+    public string? Collector { get; set; }
+    public int PushIntervalSeconds { get; set; }
     public List<NodeReport> Nodes { get; set; } = new();
 }
 
 /// <summary>
-/// Answers status requests from other nodes (router command), and gathers every known node's status for the page:
-/// over the mesh first, then (if enabled) directly over HTTP at a loopback endpoint the node advertises.
+/// Every node pushes its status to the collector (CollectorNodeId) every PushIntervalSeconds, over the mesh - relayed
+/// where there is no direct link - and, if that fails, directly over HTTP to the collector's advertised loopback
+/// endpoint (test stand). Undelivered reports wait (up to KeepPending) and go out once the collector is reachable.
+/// The collector stores them (ReportStore). Without a collector, the page asks every node on demand (router command).
+/// A node accepts / answers only nodes its access rules let connect.
 /// </summary>
 public class SwarmCollector : BackgroundService
 {
-    public const string Command = "SwarmMonitorStatus";
+    public const string AskCommand = "SwarmMonitorStatus";
+    public const string PushCommand = "SwarmMonitorPush";
     public const string HttpStatusPath = "/p2p/swarm-monitor/status";
+    public const string HttpPushPath = "/p2p/swarm-monitor/push";
     public const string HttpClientName = "swarm-monitor";
 
     private readonly NodeStatusBuilder _builder;
+    private readonly ReportStore _store;
     private readonly IP2PRouterService _router;
     private readonly IPeerTracker _peers;
     private readonly IRatingService _rating;
@@ -49,41 +61,164 @@ public class SwarmCollector : BackgroundService
     private readonly IOptionsMonitor<MonitorSettings> _settings;
     private readonly ILogger<SwarmCollector> _logger;
     private readonly SemaphoreSlim _gatherLock = new(1, 1);
+    private readonly Queue<NodeStatus> _pending = new();
     private SwarmSnapshot? _last;
+    private bool _warnedUnreachable;
 
-    private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+    public static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
-    public SwarmCollector(NodeStatusBuilder builder, IP2PRouterService router, IPeerTracker peers, IRatingService rating,
+    public SwarmCollector(NodeStatusBuilder builder, ReportStore store, IP2PRouterService router, IPeerTracker peers, IRatingService rating,
         INodeIdentityService identity, IHttpClientFactory http, IOptionsMonitor<MonitorSettings> settings, ILogger<SwarmCollector> logger)
     {
-        _builder = builder; _router = router; _peers = peers; _rating = rating; _identity = identity; _http = http; _settings = settings; _logger = logger;
+        _builder = builder; _store = store; _router = router; _peers = peers; _rating = rating; _identity = identity; _http = http;
+        _settings = settings; _logger = logger;
     }
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    private string Collector => (_settings.CurrentValue.CollectorNodeId ?? string.Empty).Trim();
+    public bool IsCollector => Collector.Length > 0 && Collector.Equals(_identity.NodeId, StringComparison.OrdinalIgnoreCase);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _router.RegisterCommandHandler(Command, HandleRequestAsync);
-        return Task.CompletedTask;
+        _router.RegisterCommandHandler(AskCommand, HandleAskAsync);
+        _router.RegisterCommandHandler(PushCommand, HandlePushAsync);
+
+        try { await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken); } catch (OperationCanceledException) { return; }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { await PushTickAsync(); }
+            catch (Exception ex) { _logger.LogDebug(ex, "[Swarm monitor] Push tick failed."); }
+            try { await Task.Delay(TimeSpan.FromSeconds(Math.Max(2, _settings.CurrentValue.PushIntervalSeconds)), stoppingToken); }
+            catch (OperationCanceledException) { return; }
+        }
     }
 
-    private Task<string> HandleRequestAsync(string senderNodeId, P2PPacketEnvelope frame, CancellationToken ct)
+    // ---------------- push ----------------
+
+    private async Task PushTickAsync()
     {
-        // Only nodes the access rules let connect may read our ratings and warnings
+        string collector = Collector;
+        if (collector.Length == 0) return;
+        var status = _builder.Build();
+        if (IsCollector) { _store.Add(status, "self"); return; }
+
+        lock (_pending)
+        {
+            _pending.Enqueue(status);
+            while (_pending.Count > Math.Max(1, _settings.CurrentValue.KeepPending)) _pending.Dequeue();
+        }
+        // Oldest first; stop at the first one that does not get through
+        while (true)
+        {
+            NodeStatus? next;
+            lock (_pending) { if (!_pending.TryPeek(out next)) break; }
+            if (!await DeliverAsync(collector, next!)) break;
+            lock (_pending) { if (_pending.TryPeek(out var head) && ReferenceEquals(head, next)) _pending.Dequeue(); }
+        }
+    }
+
+    private async Task<bool> DeliverAsync(string collector, NodeStatus status)
+    {
+        string json = JsonSerializer.Serialize(status);
+        try
+        {
+            var res = await _router.SendRequestAsync(collector, PushCommand, json,
+                new RouteSettings { Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.RequestTimeoutSeconds)) });
+            if (res.IsSuccess && res.Payload == "OK") { _warnedUnreachable = false; return true; }
+        }
+        catch { }
+
+        if (_settings.CurrentValue.HttpFallback)
+        {
+            foreach (var ep in LoopbackEndpoints(collector))
+            {
+                try
+                {
+                    var client = _http.CreateClient(HttpClientName);
+                    var resp = await client.PostAsJsonAsync($"http://{ep}{HttpPushPath}", status);
+                    if (resp.IsSuccessStatusCode) { _warnedUnreachable = false; return true; }
+                }
+                catch { }
+            }
+        }
+        if (!_warnedUnreachable)
+        {
+            _logger.LogInformation("[Swarm monitor] Collector {Collector} not reachable; keeping reports (up to {Keep}) until it is.",
+                collector, _settings.CurrentValue.KeepPending);
+            _warnedUnreachable = true;
+        }
+        return false;
+    }
+
+    private Task<string> HandlePushAsync(string senderNodeId, P2PPacketEnvelope frame, CancellationToken ct)
+    {
+        if (!IsCollector) return Task.FromResult("NOT_COLLECTOR");
+        if (!_rating.IsConnectivityValid(senderNodeId)) return Task.FromResult("DENIED");
+        try
+        {
+            var status = JsonSerializer.Deserialize<NodeStatus>(frame.SerializedPayload ?? string.Empty, Json);
+            // A node reports for itself only
+            if (status == null || !status.NodeId.Equals(senderNodeId, StringComparison.OrdinalIgnoreCase)) return Task.FromResult("REJECTED");
+            _store.Add(status, "mesh");
+            return Task.FromResult("OK");
+        }
+        catch { return Task.FromResult("REJECTED"); }
+    }
+
+    /// <summary>HTTP push (loopback callers only - checked by the endpoint).</summary>
+    public bool AcceptHttpPush(NodeStatus? status)
+    {
+        if (!IsCollector || status == null || string.IsNullOrEmpty(status.NodeId)) return false;
+        _store.Add(status, "http");
+        return true;
+    }
+
+    // ---------------- on-demand ----------------
+
+    private Task<string> HandleAskAsync(string senderNodeId, P2PPacketEnvelope frame, CancellationToken ct)
+    {
         if (!_rating.IsConnectivityValid(senderNodeId)) return Task.FromResult("DENIED");
         return Task.FromResult(JsonSerializer.Serialize(_builder.Build()));
     }
 
-    public async Task<SwarmSnapshot> GatherAsync(bool fresh = false)
+    /// <summary>The page's data: on the collector, the pushed reports (unless <paramref name="ask"/>); elsewhere, asking every node.</summary>
+    public async Task<SwarmSnapshot> SnapshotAsync(bool ask)
+    {
+        if (IsCollector && !ask)
+        {
+            var now = DateTime.UtcNow;
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in _peers.GetLastSeenNodes(PeerTracker.DefaultNodeComparer))
+                if (!string.IsNullOrEmpty(n?.Identity?.NodeId)) known.Add(n.Identity.NodeId);
+            var reports = _store.Latest().Select(r => new NodeReport
+            {
+                NodeId = r.NodeId, Via = r.Via, AgeSeconds = Math.Round((now - r.ReceivedUtc).TotalSeconds), Status = r.Status,
+            }).ToList();
+            // Nodes we know of that never reported
+            foreach (var id in known.Where(id => !reports.Any(r => r.NodeId.Equals(id, StringComparison.OrdinalIgnoreCase))))
+                reports.Add(new NodeReport { NodeId = id, Via = "unreachable", Error = "no report received yet" });
+            return new SwarmSnapshot
+            {
+                GatheredUtc = now, Monitor = _identity.NodeId, Mode = "collector", Collector = Collector,
+                PushIntervalSeconds = _settings.CurrentValue.PushIntervalSeconds,
+                Nodes = reports.OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
+            };
+        }
+        var snap = await GatherAsync(fresh: ask);
+        snap.Collector = Collector.Length > 0 ? Collector : null;
+        return snap;
+    }
+
+    private async Task<SwarmSnapshot> GatherAsync(bool fresh)
     {
         var cached = _last;
-        if (!fresh && cached != null && DateTime.UtcNow - cached.GatheredUtc < TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.CacheSeconds)))
-            return cached;
+        var maxAge = TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.CacheSeconds));
+        if (!fresh && cached != null && DateTime.UtcNow - cached.GatheredUtc < maxAge) return cached;
 
         await _gatherLock.WaitAsync();
         try
         {
             cached = _last;
-            if (!fresh && cached != null && DateTime.UtcNow - cached.GatheredUtc < TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.CacheSeconds)))
-                return cached;
+            if (!fresh && cached != null && DateTime.UtcNow - cached.GatheredUtc < maxAge) return cached;
 
             string self = _identity.NodeId;
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -91,16 +226,12 @@ public class SwarmCollector : BackgroundService
                 if (!string.IsNullOrEmpty(n?.Identity?.NodeId) && !n.Identity.NodeId.Equals(self, StringComparison.OrdinalIgnoreCase))
                     ids.Add(n.Identity.NodeId);
 
-            var reports = new ConcurrentBag<NodeReport>
-            {
-                new NodeReport { NodeId = self, Via = "self", Status = _builder.Build() }
-            };
+            var reports = new ConcurrentBag<NodeReport> { new NodeReport { NodeId = self, Via = "self", Status = _builder.Build() } };
             await Task.WhenAll(ids.Select(async id => reports.Add(await AskAsync(id))));
 
             var snap = new SwarmSnapshot
             {
-                GatheredUtc = DateTime.UtcNow,
-                Monitor = self,
+                GatheredUtc = DateTime.UtcNow, Monitor = self, Mode = "pull",
                 Nodes = reports.OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
             };
             _last = snap;
@@ -115,7 +246,7 @@ public class SwarmCollector : BackgroundService
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var res = await _router.SendRequestAsync(nodeId, Command, "{}",
+            var res = await _router.SendRequestAsync(nodeId, AskCommand, "{}",
                 new RouteSettings { Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.RequestTimeoutSeconds)) });
             if (res.IsSuccess && !string.IsNullOrEmpty(res.Payload) && res.Payload != "DENIED")
             {
@@ -128,25 +259,26 @@ public class SwarmCollector : BackgroundService
 
         if (_settings.CurrentValue.HttpFallback)
         {
-            var endpoints = _peers.GetPeer(nodeId)?.Identity?.SignalingEndpoints ?? new List<string>();
-            foreach (var ep in endpoints)
+            foreach (var ep in LoopbackEndpoints(nodeId))
             {
-                string host = ep.Split(':')[0];
-                if (!(host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host == "127.0.0.1" || host == "[::1]")) continue;
                 try
                 {
-                    var client = _http.CreateClient(HttpClientName);
-                    var status = await client.GetFromJsonAsync<NodeStatus>($"http://{ep}{HttpStatusPath}", Json);
-                    if (status != null)
-                    {
-                        report.Status = status; report.Via = "http"; report.Millis = sw.Elapsed.TotalMilliseconds;
-                        return report;
-                    }
+                    var status = await _http.CreateClient(HttpClientName).GetFromJsonAsync<NodeStatus>($"http://{ep}{HttpStatusPath}", Json);
+                    if (status != null) { report.Status = status; report.Via = "http"; report.Millis = sw.Elapsed.TotalMilliseconds; return report; }
                 }
                 catch (Exception ex) { report.Error += "; http: " + ex.Message; }
             }
         }
         report.Millis = sw.Elapsed.TotalMilliseconds;
         return report;
+    }
+
+    private IEnumerable<string> LoopbackEndpoints(string nodeId)
+    {
+        foreach (var ep in _peers.GetPeer(nodeId)?.Identity?.SignalingEndpoints ?? new List<string>())
+        {
+            string host = ep.Split(':')[0];
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host == "127.0.0.1" || host == "[::1]") yield return ep;
+        }
     }
 }

@@ -9,6 +9,12 @@ public class MonitorSettings
     /// Empty: no pushing; the page then asks the nodes itself when opened.
     /// </summary>
     public string CollectorNodeId { get; set; } = string.Empty;
+    /// <summary>
+    /// The collector's address (host:port), used for the HTTP push while this node doesn't know the collector yet
+    /// (a node learns of distant nodes only through gossip and consensus, so at start only the collector's neighbours
+    /// can route to it). Stand: "localhost:6101". Empty: only the address the collector advertises, once known.
+    /// </summary>
+    public string CollectorEndpoint { get; set; } = string.Empty;
     /// <summary>How often (real seconds) each node pushes its status to the collector.</summary>
     public int PushIntervalSeconds { get; set; } = 10;
     /// <summary>Reports a node keeps while the collector is unreachable, sent once it is reachable again (oldest dropped).</summary>

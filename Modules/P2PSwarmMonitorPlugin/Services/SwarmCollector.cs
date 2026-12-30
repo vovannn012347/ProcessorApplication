@@ -119,17 +119,24 @@ public class SwarmCollector : BackgroundService
     private async Task<bool> DeliverAsync(string collector, NodeStatus status)
     {
         string json = JsonSerializer.Serialize(status);
-        try
+        bool known = _peers.GetPeer(collector)?.Identity != null;
+        if (known)   // the router can only route to a node it knows
         {
-            var res = await _router.SendRequestAsync(collector, PushCommand, json,
-                new RouteSettings { Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.RequestTimeoutSeconds)) });
-            if (res.IsSuccess && res.Payload == "OK") { _warnedUnreachable = false; return true; }
+            try
+            {
+                var res = await _router.SendRequestAsync(collector, PushCommand, json,
+                    new RouteSettings { Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.RequestTimeoutSeconds)) });
+                if (res.IsSuccess && res.Payload == "OK") { _warnedUnreachable = false; return true; }
+            }
+            catch { }
         }
-        catch { }
 
         if (_settings.CurrentValue.HttpFallback)
         {
-            foreach (var ep in LoopbackEndpoints(collector))
+            var endpoints = LoopbackEndpoints(collector).ToList();
+            string configured = (_settings.CurrentValue.CollectorEndpoint ?? string.Empty).Trim();
+            if (configured.Length > 0 && !endpoints.Contains(configured, StringComparer.OrdinalIgnoreCase)) endpoints.Add(configured);
+            foreach (var ep in endpoints)
             {
                 try
                 {
@@ -142,8 +149,8 @@ public class SwarmCollector : BackgroundService
         }
         if (!_warnedUnreachable)
         {
-            _logger.LogInformation("[Swarm monitor] Collector {Collector} not reachable; keeping reports (up to {Keep}) until it is.",
-                collector, _settings.CurrentValue.KeepPending);
+            _logger.LogInformation("[Swarm monitor] Collector {Collector} not reachable ({Why}); keeping reports (up to {Keep}) until it is.",
+                collector, known ? "no answer over the mesh or HTTP" : "not known here yet and no CollectorEndpoint answered", _settings.CurrentValue.KeepPending);
             _warnedUnreachable = true;
         }
         return false;

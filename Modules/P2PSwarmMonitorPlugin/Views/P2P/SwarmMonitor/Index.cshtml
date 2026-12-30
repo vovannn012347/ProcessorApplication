@@ -13,6 +13,22 @@
         <button type="button" id="smNow" class="btn" title="Ask every node now instead of showing the pushed reports"><i class="fa-solid fa-rotate"></i> Ask all now</button>
     </div>
 
+    <h3 class="sm-h">Node graph <span class="aux">(viewer 0.1)</span></h3>
+    <p class="aux">Lines are direct links; each half is coloured by the rating its end gives the other (green above 0, grey near 0,
+        red below; fainter = less certain), and its length follows the average rating (short when trusted, up to 10× when distrusted).
+        Hover near a node to see the nodes it rates without a link (ghost lines); hover a line for the numbers, click a ghost line to
+        keep it shown (click again to drop it). Drag nodes, drag the background to pan, wheel to zoom. Click a node to keep its rating
+        badges shown.</p>
+    <div class="sm-graph-bar">
+        <label><input type="checkbox" id="smAllBlobs" /> rating badges on every line</label>
+        <button type="button" id="smFit" class="btn">Fit</button>
+        <span id="smGraphInfo" class="aux"></span>
+    </div>
+    <div class="sm-graph-wrap">
+        <canvas id="smGraph"></canvas>
+        <div id="smTip" class="sm-tip" style="display:none"></div>
+    </div>
+
     <table class="t sm-table">
         <thead>
             <tr>
@@ -62,6 +78,12 @@
     #swarm-monitor-wrapper .sm-legend { display:flex; gap:2px; margin-top:6px; }
     #swarm-monitor-wrapper .sm-cell { display:inline-block; min-width:40px; padding:2px 4px; text-align:center; font-size:11px; border-radius:4px; }
     #swarm-monitor-wrapper details { margin:4px 0; }
+    #swarm-monitor-wrapper .sm-graph-bar { display:flex; gap:12px; align-items:center; margin:6px 0; flex-wrap:wrap; }
+    #swarm-monitor-wrapper .sm-graph-wrap { position:relative; border:1px solid rgba(128,128,128,.35); border-radius:6px; height:560px; overflow:hidden; }
+    #swarm-monitor-wrapper #smGraph { width:100%; height:100%; display:block; cursor:default; }
+    #swarm-monitor-wrapper .sm-tip { position:absolute; pointer-events:none; background:rgba(30,30,30,.92); color:#fff; font-size:12px;
+        padding:6px 8px; border-radius:6px; line-height:1.45; max-width:340px; z-index:5; }
+    #swarm-monitor-wrapper .sm-tip .k { color:#bbb; }
     #swarm-monitor-wrapper details .mono { font-size:0.85em; white-space:pre-wrap; }
 </style>
 
@@ -177,24 +199,322 @@
         svg.innerHTML = s;
     }
 
+    // ---------------- node graph viewer 0.1 ----------------
+    function makeGraph(root) {
+        const canvas = root.querySelector("#smGraph"), tip = root.querySelector("#smTip");
+        const ctx = canvas.getContext("2d");
+        const R = 13, HOVER = 3 * R, L0 = 120, GHOST_HIDE_MS = 1000;
+        const nodes = new Map();          // id -> {id, x, y, vx, vy, real, ghost}
+        let reports = new Map();          // id -> status
+        let direct = [];                  // [a, b] pairs
+        const pinned = new Set();         // "a>b" ghost relations kept shown
+        let view = { s: 1, ox: 0, oy: 0 }, fitted = false;
+        let mouse = null, drag = null, pan = null, hoverNode = null, ghostSrc = null, ghostUntil = 0, hoverEdge = null, selected = null;
+        let raf = 0, alive = true;
+
+        const op = (a, b) => reports.get(a)?.opinions?.[b] || null;
+        const certainty = o => o ? 1 - o.u : 0;
+        function colorFor(o, alpha) {
+            if (!o) return `rgba(150,150,150,${0.25 * alpha})`;
+            const g = [150, 150, 150], to = o.r < 0 ? [192, 57, 43] : [46, 125, 50];
+            const t = Math.min(1, Math.abs(o.r) / 60);
+            const c = g.map((x, i) => Math.round(x + (to[i] - x) * t));
+            return `rgba(${c.join(",")},${(0.25 + 0.75 * certainty(o)) * alpha})`;
+        }
+        // short when trusted (0.5 L0 at +100), long when distrusted (10 L0 at -100)
+        function restLength(a, b) {
+            const v = [op(a, b), op(b, a)].filter(Boolean).map(o => o.r);
+            if (!v.length) return L0;
+            const r = v.reduce((x, y) => x + y, 0) / v.length;
+            return r >= 0 ? L0 * (1 - 0.5 * r / 100) : L0 * Math.pow(10, -r / 100);
+        }
+        function hashAngle(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 360) * Math.PI / 180; }
+
+        function update(snap) {
+            reports = new Map((snap.nodes || []).filter(n => n.status).map(n => [n.nodeId, n.status]));
+            // real nodes: everyone who reported; keep positions across refreshes
+            for (const id of reports.keys()) {
+                let n = nodes.get(id);
+                if (!n) {
+                    const a = hashAngle(id), d = 150 + nodes.size * 6;
+                    n = { id, x: Math.cos(a) * d, y: Math.sin(a) * d, vx: 0, vy: 0 };
+                    nodes.set(id, n);
+                }
+                n.real = true; n.ghost = false;
+            }
+            for (const [id, n] of nodes) if (!reports.has(id)) { n.real = false; n.ghost = true; }
+            const seen = new Set(); direct = [];
+            for (const [a, s] of reports)
+                for (const b of s.links || []) {
+                    if (!reports.has(b)) continue;
+                    const k = a < b ? a + "|" + b : b + "|" + a;
+                    if (!seen.has(k)) { seen.add(k); direct.push(a < b ? [a, b] : [b, a]); }
+                }
+            root.querySelector("#smGraphInfo").textContent = `${reports.size} nodes, ${direct.length} direct links, ${pinned.size} pinned`;
+            if (!fitted && reports.size) { setTimeout(fit, 1500); fitted = true; }
+        }
+        const isDirect = (a, b) => direct.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+
+        // ghost relations of a node: the nodes it rates without a direct link (direction: from it)
+        function ghostsOf(a) {
+            const s = reports.get(a); if (!s) return [];
+            return Object.keys(s.opinions || {}).filter(b => b !== a && !isDirect(a, b)).map(b => [a, b]);
+        }
+        function ensureGhostNode(src, id) {
+            let n = nodes.get(id);
+            if (n && n.real) return n;
+            if (!n) {
+                const s = nodes.get(src), a = hashAngle(id);
+                n = { id, x: (s?.x || 0) + Math.cos(a) * 170, y: (s?.y || 0) + Math.sin(a) * 170, vx: 0, vy: 0, real: false, ghost: true };
+                nodes.set(id, n);
+            }
+            return n;
+        }
+
+        function visibleGhosts() {
+            const list = [];
+            const now = performance.now();
+            if (ghostSrc && (hoverNode === ghostSrc || now < ghostUntil || (hoverEdge && hoverEdge.ghost && hoverEdge.a === ghostSrc)))
+                for (const e of ghostsOf(ghostSrc)) list.push({ a: e[0], b: e[1], ghost: true, pinned: pinned.has(e[0] + ">" + e[1]) });
+            else ghostSrc = hoverNode;
+            for (const k of pinned) {
+                const [a, b] = k.split(">");
+                if (!list.some(e => e.a === a && e.b === b)) list.push({ a, b, ghost: true, pinned: true });
+            }
+            for (const e of list) ensureGhostNode(e.a, e.b);
+            return list;
+        }
+
+        // ---------------- physics (direct links only) ----------------
+        function step() {
+            const real = [...nodes.values()].filter(n => n.real);
+            for (const n of real) { n.fx = -n.x * 0.002; n.fy = -n.y * 0.002; }
+            for (let i = 0; i < real.length; i++)
+                for (let j = i + 1; j < real.length; j++) {
+                    const a = real[i], b = real[j];
+                    let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+                    if (d2 < 1) { dx = Math.random(); dy = Math.random(); d2 = 1; }
+                    const d = Math.sqrt(d2), f = 9000 / d2;
+                    a.fx -= f * dx / d; a.fy -= f * dy / d; b.fx += f * dx / d; b.fy += f * dy / d;
+                }
+            for (const [ia, ib] of direct) {
+                const a = nodes.get(ia), b = nodes.get(ib);
+                const dx = b.x - a.x, dy = b.y - a.y, d = Math.max(1, Math.hypot(dx, dy));
+                const f = 0.02 * (d - restLength(ia, ib));
+                a.fx += f * dx / d; a.fy += f * dy / d; b.fx -= f * dx / d; b.fy -= f * dy / d;
+            }
+            for (const n of real) {
+                if (drag && drag.node === n) { n.vx = n.vy = 0; continue; }
+                n.vx = (n.vx + n.fx) * 0.82; n.vy = (n.vy + n.fy) * 0.82;
+                const sp = Math.hypot(n.vx, n.vy); if (sp > 30) { n.vx *= 30 / sp; n.vy *= 30 / sp; }
+                n.x += n.vx; n.y += n.vy;
+            }
+        }
+
+        // ---------------- view ----------------
+        const toScreen = (x, y) => [x * view.s + view.ox, y * view.s + view.oy];
+        const toWorld = (x, y) => [(x - view.ox) / view.s, (y - view.oy) / view.s];
+        function resize() {
+            const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+            canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        function fit() {
+            const real = [...nodes.values()].filter(n => n.real); if (!real.length) return;
+            const r = canvas.getBoundingClientRect();
+            const xs = real.map(n => n.x), ys = real.map(n => n.y);
+            const minX = Math.min(...xs) - 60, maxX = Math.max(...xs) + 60, minY = Math.min(...ys) - 60, maxY = Math.max(...ys) + 60;
+            view.s = Math.min(2.5, Math.max(0.05, Math.min(r.width / (maxX - minX), r.height / (maxY - minY))));
+            view.ox = r.width / 2 - (minX + maxX) / 2 * view.s; view.oy = r.height / 2 - (minY + maxY) / 2 * view.s;
+        }
+
+        // ---------------- drawing ----------------
+        function line(x1, y1, x2, y2, color, width, dash) {
+            ctx.beginPath(); ctx.setLineDash(dash || []); ctx.strokeStyle = color; ctx.lineWidth = width;
+            ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+        }
+        // rating badge of a -> b, near a's end, beside the line (leader line to the line)
+        function badge(a, b, o) {
+            if (!o) return;
+            const [ax, ay] = toScreen(a.x, a.y), [bx, by] = toScreen(b.x, b.y);
+            const dx = bx - ax, dy = by - ay, d = Math.max(1, Math.hypot(dx, dy)), ux = dx / d, uy = dy / d;
+            const along = Math.min(R * view.s + 26, d * 0.35);
+            const px = ax + ux * along, py = ay + uy * along;             // point on the line
+            const cx = px - uy * 26, cy = py + ux * 26;                   // badge centre, off the line (left side)
+            line(px, py, cx, cy, "rgba(128,128,128,.7)", 1);
+            const sat = [[o.d, "rgb(230,126,34)", -2.6], [1 - o.u, "rgb(46,160,67)", -0.55], [o.u, "rgb(23,162,184)", 1.57]];
+            for (const [v, col, ang] of sat) {
+                const sx = cx + Math.cos(ang) * 15, sy = cy + Math.sin(ang) * 15;
+                ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+                ctx.globalAlpha = 0.15 + 0.85 * Math.max(0, Math.min(1, v)); ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+                ctx.fillStyle = "#111"; ctx.font = "8px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                ctx.fillText(v.toFixed(1), sx, sy);
+            }
+            ctx.beginPath(); ctx.arc(cx, cy, 10, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.fill();
+            ctx.strokeStyle = colorFor(o, 1); ctx.lineWidth = 2; ctx.stroke();
+            ctx.fillStyle = "#111"; ctx.font = "bold 9px sans-serif"; ctx.fillText(Math.round(o.r), cx, cy);
+        }
+        const fg = () => getComputedStyle(root).color || "#333";
+
+        function draw() {
+            const r = canvas.getBoundingClientRect();
+            ctx.clearRect(0, 0, r.width, r.height);
+            const ghosts = visibleGhosts();
+            const showBadge = (a, b) => root.querySelector("#smAllBlobs").checked || a === hoverNode || b === hoverNode ||
+                a === selected || b === selected || (hoverEdge && hoverEdge.a === a && hoverEdge.b === b) || (hoverEdge && hoverEdge.a === b && hoverEdge.b === a);
+            // direct links: each half coloured by its end's rating
+            for (const [ia, ib] of direct) {
+                const a = nodes.get(ia), b = nodes.get(ib);
+                const [ax, ay] = toScreen(a.x, a.y), [bx, by] = toScreen(b.x, b.y), mx = (ax + bx) / 2, my = (ay + by) / 2;
+                const hot = hoverEdge && !hoverEdge.ghost && ((hoverEdge.a === ia && hoverEdge.b === ib) || (hoverEdge.a === ib && hoverEdge.b === ia));
+                line(ax, ay, mx, my, colorFor(op(ia, ib), 1), hot ? 4 : 2.5);
+                line(mx, my, bx, by, colorFor(op(ib, ia), 1), hot ? 4 : 2.5);
+            }
+            // ghost relations: drawn only, never part of the physics
+            for (const e of ghosts) {
+                const a = nodes.get(e.a), b = nodes.get(e.b); if (!a || !b) continue;
+                const [ax, ay] = toScreen(a.x, a.y), [bx, by] = toScreen(b.x, b.y);
+                const hot = hoverEdge && hoverEdge.ghost && hoverEdge.a === e.a && hoverEdge.b === e.b;
+                line(ax, ay, bx, by, colorFor(op(e.a, e.b), e.pinned ? 0.9 : hot ? 0.8 : 0.4), hot ? 3 : 1.5, [6, 4]);
+            }
+            // nodes
+            for (const n of nodes.values()) {
+                if (!n.real && !ghosts.some(e => e.b === n.id)) continue;
+                const [x, y] = toScreen(n.x, n.y), rr = R * Math.max(0.6, Math.min(1.4, view.s));
+                ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);
+                ctx.fillStyle = n.real ? "#fff" : "rgba(255,255,255,.5)"; ctx.fill();
+                ctx.setLineDash(n.real ? [] : [3, 3]); ctx.lineWidth = n.id === selected ? 3 : 1.5;
+                ctx.strokeStyle = n.real ? fg() : "rgba(128,128,128,.8)"; ctx.stroke(); ctx.setLineDash([]);
+                ctx.fillStyle = n.real ? "#111" : "#777"; ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                ctx.fillText(n.id.replace(/^swarm-0*/, ""), x, y);
+                if (n === nodes.get(hoverNode)) { ctx.beginPath(); ctx.arc(x, y, HOVER * Math.max(0.6, Math.min(1.4, view.s)), 0, Math.PI * 2); ctx.strokeStyle = "rgba(128,128,128,.35)"; ctx.lineWidth = 1; ctx.stroke(); }
+            }
+            // badges on top
+            for (const [ia, ib] of direct) if (showBadge(ia, ib)) { badge(nodes.get(ia), nodes.get(ib), op(ia, ib)); badge(nodes.get(ib), nodes.get(ia), op(ib, ia)); }
+            for (const e of ghosts) if (e.pinned || (hoverEdge && hoverEdge.ghost && hoverEdge.a === e.a && hoverEdge.b === e.b)) badge(nodes.get(e.a), nodes.get(e.b), op(e.a, e.b));
+            return ghosts;
+        }
+
+        // ---------------- hit tests ----------------
+        function nodeAt(sx, sy, radius) {
+            let best = null, bd = Infinity;
+            for (const n of nodes.values()) {
+                if (!n.real) continue;
+                const [x, y] = toScreen(n.x, n.y), d = Math.hypot(x - sx, y - sy);
+                if (d < radius && d < bd) { bd = d; best = n; }
+            }
+            return best;
+        }
+        function segDist(px, py, x1, y1, x2, y2) {
+            const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy || 1;
+            const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+            return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+        }
+        function edgeAt(sx, sy, ghosts) {
+            let best = null, bd = 7;
+            for (const e of ghosts) {
+                const a = nodes.get(e.a), b = nodes.get(e.b); if (!a || !b) continue;
+                const d = segDist(sx, sy, ...toScreen(a.x, a.y), ...toScreen(b.x, b.y));
+                if (d < bd) { bd = d; best = { a: e.a, b: e.b, ghost: true }; }
+            }
+            for (const [ia, ib] of direct) {
+                const a = nodes.get(ia), b = nodes.get(ib);
+                const d = segDist(sx, sy, ...toScreen(a.x, a.y), ...toScreen(b.x, b.y));
+                if (d < bd) { bd = d; best = { a: ia, b: ib, ghost: false }; }
+            }
+            return best;
+        }
+        function opText(a, b) {
+            const o = op(a, b);
+            if (!o) return `<div><b>${esc(a)} → ${esc(b)}</b>: no opinion</div>`;
+            return `<div><b>${esc(a)} → ${esc(b)}</b>: rating <b>${o.r}</b><br>` +
+                `<span class="k">belief</span> ${o.b} · <span class="k">distrust</span> ${o.d} · <span class="k">uncertainty</span> ${o.u} · ` +
+                `<span class="k">certainty</span> ${(1 - o.u).toFixed(3)}<br><span class="k">evidence</span> +${o.for} / −${o.against}</div>`;
+        }
+
+        // ---------------- loop & input ----------------
+        let lastGhosts = [];
+        function frame() {
+            if (!alive) return;
+            if (!document.body.contains(canvas)) { alive = false; return; }
+            step(); lastGhosts = draw();
+            raf = requestAnimationFrame(frame);
+        }
+        function pos(ev) { const r = canvas.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; }
+        canvas.addEventListener("mousemove", ev => {
+            const [sx, sy] = pos(ev); mouse = [sx, sy];
+            if (drag) { const [wx, wy] = toWorld(sx, sy); drag.node.x = wx; drag.node.y = wy; drag.moved = true; return; }
+            if (pan) { view.ox = pan.ox + sx - pan.x; view.oy = pan.oy + sy - pan.y; pan.moved = true; return; }
+            const hn = nodeAt(sx, sy, HOVER * Math.max(0.6, Math.min(1.4, view.s)));
+            if (hn) { hoverNode = hn.id; ghostSrc = hn.id; ghostUntil = performance.now() + GHOST_HIDE_MS; }
+            else hoverNode = null;
+            hoverEdge = edgeAt(sx, sy, lastGhosts);
+            if (hoverEdge && hoverEdge.ghost) ghostUntil = performance.now() + GHOST_HIDE_MS;
+            if (hoverEdge) {
+                tip.innerHTML = opText(hoverEdge.a, hoverEdge.b) + (hoverEdge.ghost ? "" : opText(hoverEdge.b, hoverEdge.a)) +
+                    (hoverEdge.ghost ? `<div class="k">${pinned.has(hoverEdge.a + ">" + hoverEdge.b) ? "pinned - click to drop" : "no direct link - click to keep it shown"}</div>` : "");
+                tip.style.display = ""; tip.style.left = Math.min(sx + 14, canvas.clientWidth - 350) + "px"; tip.style.top = (sy + 14) + "px";
+            } else tip.style.display = "none";
+            canvas.style.cursor = hoverEdge ? "pointer" : nodeAt(sx, sy, R * 1.4) ? "grab" : "default";
+        });
+        canvas.addEventListener("mouseleave", () => { hoverNode = null; hoverEdge = null; tip.style.display = "none"; });
+        canvas.addEventListener("mousedown", ev => {
+            const [sx, sy] = pos(ev);
+            const n = nodeAt(sx, sy, R * 1.4 * Math.max(0.6, Math.min(1.4, view.s)));
+            if (n) drag = { node: n, moved: false };
+            else pan = { x: sx, y: sy, ox: view.ox, oy: view.oy, moved: false };
+        });
+        window.addEventListener("mouseup", ev => {
+            if (!alive) return;
+            if (drag) { if (!drag.moved) selected = selected === drag.node.id ? null : drag.node.id; drag = null; return; }
+            if (pan) {
+                if (!pan.moved) {
+                    if (hoverEdge && hoverEdge.ghost) {
+                        const k = hoverEdge.a + ">" + hoverEdge.b;
+                        if (pinned.has(k)) pinned.delete(k); else pinned.add(k);
+                        root.querySelector("#smGraphInfo").textContent = `${reports.size} nodes, ${direct.length} direct links, ${pinned.size} pinned`;
+                    } else if (!hoverEdge) selected = null;
+                }
+                pan = null;
+            }
+        });
+        canvas.addEventListener("wheel", ev => {
+            ev.preventDefault();
+            const [sx, sy] = pos(ev), [wx, wy] = toWorld(sx, sy);
+            view.s = Math.min(4, Math.max(0.03, view.s * (ev.deltaY < 0 ? 1.12 : 1 / 1.12)));
+            view.ox = sx - wx * view.s; view.oy = sy - wy * view.s;
+        }, { passive: false });
+        root.querySelector("#smFit").onclick = fit;
+        window.addEventListener("resize", () => alive && resize());
+        resize(); raf = requestAnimationFrame(frame);
+
+        return { update, stop: () => { alive = false; cancelAnimationFrame(raf); } };
+    }
+
     window.ModuleRegistry[SCRIPT_ID] = {
         timer: null,
+        graph: null,
         init: function (el) {
             const root = el || document.getElementById("swarm-monitor-wrapper");
             if (!root) return;
             this.dispose();
+            this.graph = makeGraph(root);
+            const graph = this.graph;
             let ticks = 0;
             const history = () => fetch("/P2P/SwarmMonitor/History", { headers: { "X-Requested-With": "XMLHttpRequest" } })
                 .then(r => r.json()).then(h => renderHistory(root, h)).catch(() => { });
             const load = (ask) => fetch(`/P2P/SwarmMonitor/Data${ask ? "?ask=true" : ""}`, { headers: { "X-Requested-With": "XMLHttpRequest" } })
-                .then(r => r.json()).then(s => { render(root, s); if (s.mode === "collector" && (ticks++ % 6 === 0)) history(); })
+                .then(r => r.json()).then(s => { render(root, s); graph.update(s); if (s.mode === "collector" && (ticks++ % 6 === 0)) history(); })
                 .catch(e => root.querySelector("#smSummary").textContent = "loading failed: " + e);
             root.querySelector("#smNow").onclick = () => load(true);   // one direct round; the 5 s refresh returns to pushed reports
             const tick = () => { if (root.querySelector("#smAuto").checked) load(false); };
             load(false);
             this.timer = setInterval(() => { if (!document.body.contains(root)) return this.dispose(); tick(); }, 5000);
         },
-        dispose: function () { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
+        dispose: function () {
+            if (this.timer) { clearInterval(this.timer); this.timer = null; }
+            if (this.graph) { this.graph.stop(); this.graph = null; }
+        }
     };
 
     const hook = document.querySelector(`[data-script-id="${SCRIPT_ID}"]`);

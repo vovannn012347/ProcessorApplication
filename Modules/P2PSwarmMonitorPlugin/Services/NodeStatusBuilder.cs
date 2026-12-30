@@ -23,6 +23,17 @@ public class ConsensusStatus
     public DateTime? LastFinishRealUtc { get; set; }
 }
 
+/// <summary>One node's opinion of another (subjective logic): rating = 100(b - d), certainty = 1 - u, evidence r / s.</summary>
+public class OpinionInfo
+{
+    public double R { get; set; }     // rating -100..100
+    public double B { get; set; }     // belief
+    public double D { get; set; }     // disbelief
+    public double U { get; set; }     // uncertainty
+    public double For { get; set; }   // positive evidence (raw)
+    public double Against { get; set; }
+}
+
 /// <summary>What one node reports about itself.</summary>
 public class NodeStatus
 {
@@ -36,6 +47,8 @@ public class NodeStatus
     public ConsensusStatus Consensus { get; set; } = new();
     /// <summary>This node's rating of each node it knows (own evidence plus counted reports).</summary>
     public Dictionary<string, double> Ratings { get; set; } = new();
+    /// <summary>The same opinions in full, for the graph viewer.</summary>
+    public Dictionary<string, OpinionInfo> Opinions { get; set; } = new();
     /// <summary>Penalties this node recorded today from its own evidence, by kind.</summary>
     public Dictionary<string, int> PenaltiesToday { get; set; } = new();
     public long WarningsTotal { get; set; }
@@ -88,7 +101,13 @@ public class NodeStatusBuilder
             {
                 string? id = n?.Identity?.NodeId;
                 if (string.IsNullOrEmpty(id) || id.Equals(s.NodeId, StringComparison.OrdinalIgnoreCase)) continue;
-                s.Ratings[id] = Math.Round(_rating.GetOpinion(id).Rating, 1);
+                var o = _rating.GetOpinion(id);
+                s.Ratings[id] = Math.Round(o.Rating, 1);
+                s.Opinions[id] = new OpinionInfo
+                {
+                    R = Math.Round(o.Rating, 1), B = Math.Round(o.Belief, 3), D = Math.Round(o.Disbelief, 3), U = Math.Round(o.Uncertainty, 3),
+                    For = Math.Round(o.For, 2), Against = Math.Round(o.Against, 2),
+                };
             }
         }
         catch { }

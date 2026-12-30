@@ -89,7 +89,9 @@
         const reached = nodes.filter(n => n.status);
         const via = {}; nodes.forEach(n => via[n.via] = (via[n.via] || 0) + 1);
         const mode = snap.mode === "collector" ? `collector ${snap.monitor}, pushed every ${snap.pushIntervalSeconds} s`
-            : `asked by ${snap.monitor}${snap.collector ? ` (collector is ${snap.collector}: open its page for the pushed reports)` : ""}`;
+            : `asked by ${snap.monitor} just now` + (snap.collector && snap.collector.toLowerCase() !== String(snap.monitor).toLowerCase()
+                ? ` (collector is ${snap.collector}: open its page for the pushed reports)`
+                : snap.collector ? " (direct round; the next refresh shows the pushed reports again)" : "");
         root.querySelector("#smSummary").textContent =
             `${mode} · ${reached.length} of ${nodes.length} reporting (` +
             Object.entries(via).map(([k, v]) => `${v} ${k}`).join(", ") + `) · ${fmtTime(snap.gatheredUtc)}:${(snap.gatheredUtc || "").substring(17, 19)} UTC`;
@@ -187,7 +189,7 @@
             const load = (ask) => fetch(`/P2P/SwarmMonitor/Data${ask ? "?ask=true" : ""}`, { headers: { "X-Requested-With": "XMLHttpRequest" } })
                 .then(r => r.json()).then(s => { render(root, s); if (s.mode === "collector" && (ticks++ % 6 === 0)) history(); })
                 .catch(e => root.querySelector("#smSummary").textContent = "loading failed: " + e);
-            root.querySelector("#smNow").onclick = () => load(true);
+            root.querySelector("#smNow").onclick = () => load(true);   // one direct round; the 5 s refresh returns to pushed reports
             const tick = () => { if (root.querySelector("#smAuto").checked) load(false); };
             load(false);
             this.timer = setInterval(() => { if (!document.body.contains(root)) return this.dispose(); tick(); }, 5000);

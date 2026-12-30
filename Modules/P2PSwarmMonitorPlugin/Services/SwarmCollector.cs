@@ -142,7 +142,7 @@ public class SwarmCollector : BackgroundService
                 {
                     var client = _http.CreateClient(HttpClientName);
                     var resp = await client.PostAsJsonAsync($"http://{ep}{HttpPushPath}", status);
-                    if (resp.IsSuccessStatusCode) { _warnedUnreachable = false; return true; }
+                    if (resp.IsSuccessStatusCode && (await resp.Content.ReadAsStringAsync()) == "OK") { _warnedUnreachable = false; return true; }
                 }
                 catch { }
             }

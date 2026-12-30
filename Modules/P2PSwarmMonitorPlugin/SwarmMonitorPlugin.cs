@@ -40,7 +40,9 @@ public class SwarmMonitorPlugin : IModulePlugin
         services.AddSingleton<ReportStore>();
         services.AddSingleton<SwarmCollector>();
         services.AddHostedService(sp => sp.GetRequiredService<SwarmCollector>());
-        services.AddHttpClient(SwarmCollector.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(4));
+        // No redirects: a redirect to the login page must not look like a delivered push
+        services.AddHttpClient(SwarmCollector.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(4))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
     }
 
     public void ConfigureEndpoints(IEndpointRouteBuilder endpoints)
@@ -52,7 +54,7 @@ public class SwarmMonitorPlugin : IModulePlugin
             if (ip == null || !System.Net.IPAddress.IsLoopback(ip)) { ctx.Response.StatusCode = 403; return; }
             var status = ctx.RequestServices.GetRequiredService<NodeStatusBuilder>().Build();
             await ctx.Response.WriteAsJsonAsync(status);
-        });
+        }).AllowAnonymous();   // loopback-checked above; without this the sign-in check redirects to the login page
         // HTTP push to the collector, for nodes the mesh can't carry: loopback callers only
         endpoints.MapPost(SwarmCollector.HttpPushPath, async ctx =>
         {
@@ -60,8 +62,10 @@ public class SwarmMonitorPlugin : IModulePlugin
             if (ip == null || !System.Net.IPAddress.IsLoopback(ip)) { ctx.Response.StatusCode = 403; return; }
             NodeStatus? status = null;
             try { status = await ctx.Request.ReadFromJsonAsync<NodeStatus>(SwarmCollector.Json); } catch { }
-            ctx.Response.StatusCode = ctx.RequestServices.GetRequiredService<SwarmCollector>().AcceptHttpPush(status) ? 200 : 409;
-        });
+            bool ok = ctx.RequestServices.GetRequiredService<SwarmCollector>().AcceptHttpPush(status);
+            ctx.Response.StatusCode = ok ? 200 : 409;
+            await ctx.Response.WriteAsync(ok ? "OK" : "REJECTED");
+        }).AllowAnonymous();
     }
 
     public IEnumerable<MenuItemViewModel> GetMenuItems(IServiceProvider services) => new[]

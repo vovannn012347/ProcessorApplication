@@ -145,6 +145,7 @@ public class P2PModuleEntryPoint : IModule
         services.AddSingleton<Lazy<Common.Interfaces.Access.IAccessPolicy>>(sp => new Lazy<Common.Interfaces.Access.IAccessPolicy>(() => sp.GetRequiredService<AccessPolicy>()));
         services.AddSingleton<IRatingService, RatingService>();
         services.AddHostedService<TrustReportExchangeService>();   // own evidence with neighbours, outside consensus
+        services.AddHostedService<P2PModule.Services.Maintenance.RelayIntegrityProbeService>();   // catches tampering / dropping relays
         services.AddSingleton<IChallengeService, DoubleBlindChallengeService>();
 
         // 3. Storage & Tracker State

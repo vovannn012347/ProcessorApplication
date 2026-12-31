@@ -127,6 +127,16 @@ public class RatingSettings
     public double AgreementPrior { get; set; } = 2;
     /// <summary>Decay of the agreement counts per day, so a group drifts back once its opinions converge with ours.</summary>
     public double AgreementDecayPerDay { get; set; } = 0.05;
+    // Relay integrity probes (RelayIntegrityProbeService): hand a relay a signed nonce for a third node and check the
+    // signed receipt. 0 turns probing off.
+    /// <summary>Minutes between probe rounds (0 = off).</summary>
+    public double RelayProbeMinutes { get; set; } = 0;
+    /// <summary>Relays probed per round.</summary>
+    public int RelayProbePerRound { get; set; } = 3;
+    /// <summary>How many recent probes per relay are kept for the systematic-failure check.</summary>
+    public int RelayProbeWindow { get; set; } = 5;
+    /// <summary>Failures within the window that count as systematic (a withholding penalty).</summary>
+    public int RelayProbeFailThreshold { get; set; } = 3;
     /// <summary>λ_r: decay of evidence for, per day.</summary>
     public double PositiveDecayPerDay { get; set; } = 0.02;
     /// <summary>λ_s: decay of evidence against, per day.</summary>

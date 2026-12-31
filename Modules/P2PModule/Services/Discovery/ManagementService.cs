@@ -608,7 +608,11 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                     if (isNew || now - logged.LoggedUtc > TimeSpan.FromSeconds(15))
                     {
                         _linkLog[nodeId] = (activeConn.ConnectedAt, now);
-                        P2PModule.Services.Maintenance.ConsensusEventLog.WriteConnection(_settings.CurrentValue.DataStoragePath, _identity.NodeId, isNew ? "up" : "rtt", nodeId, rtt);
+                        // New link: which ICE pair it uses (host / srflx = through NAT / relay = TURN), for the NAT test
+                        string? ice = isNew ? P2PModule.Services.Connection.IceInfo.Describe(activeConn.PeerConnection) : null;
+                        if (ice != null) _logger.LogInformation("[P2P Mesh Management] Link to {NodeId} uses ICE pair {Ice}.", nodeId, ice);
+                        P2PModule.Services.Maintenance.ConsensusEventLog.WriteConnection(_settings.CurrentValue.DataStoragePath, _identity.NodeId, isNew ? "up" : "rtt", nodeId, rtt,
+                            reason: ice == null ? null : "ice=" + ice);
                     }
                     return true;
                 }

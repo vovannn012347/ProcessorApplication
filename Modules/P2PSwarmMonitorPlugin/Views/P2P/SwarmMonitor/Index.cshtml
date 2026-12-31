@@ -225,7 +225,8 @@
 
     function makeGraph(root) {
         const host = root.querySelector("#smGraph"), tip = root.querySelector("#smTip"), info = root.querySelector("#smGraphInfo");
-        const R = 13, L0 = 150, HIDE_MS = 1000;
+        const R = 13, L0 = 180, HIDE_MS = 1000;
+        let ratingMedian = 0;             // median rating over all direct-link ends: lengths are relative to it
         const degree = new Map();         // direct links per node: a busy node's springs are weaker each
         const nodes = new Map();          // real nodes (in the simulation): id -> {id, x, y, ...}
         const ghostNodes = new Map();     // drawn only: id -> {id, x, y}
@@ -249,15 +250,43 @@
             const c = g.map((x, i) => Math.round(x + (to[i] - x) * t));
             return `rgba(${c.join(",")},${(0.25 + 0.75 * (1 - o.u)) * alpha})`;   // fades with u
         }
-        // short when trusted (0.5 L0 at +100), long when distrusted (10 L0 at -100); average of both ends if both rate
-        function restLength(a, b) {
+        // Lengths relative to the crowd: at the median rating a line is L0; every 25 points below it doubles the length
+        // (capped at 10 L0), above it shortens down to 0.6 L0. Absolute lengths put every honest node at the same
+        // distance (they all sit around the same rating) and collapsed the graph into a ball.
+        const avgRating = (a, b) => {
             const v = [op(a, b), op(b, a)].filter(Boolean).map(o => o.r);
-            if (!v.length) return L0;
-            const r = v.reduce((x, y) => x + y, 0) / v.length;
-            return r >= 0 ? L0 * (1 - 0.5 * r / 100) : L0 * Math.pow(10, -r / 100);
+            return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null;
+        };
+        function restLength(a, b) {
+            const r = avgRating(a, b);
+            if (r == null) return L0;
+            return L0 * Math.max(0.6, Math.min(10, Math.pow(2, (ratingMedian - r) / 25)));
         }
         // spring strength: 0.35 / links of the less linked end (d3 default: 1 / that), so densely linked nodes do not collapse
-        const linkStrength = l => 0.35 / Math.max(1, Math.min(degree.get(idOf(l.source)) || 1, degree.get(idOf(l.target)) || 1));
+        // a line rated below 0 (on average) does not pull: a distrusted node drifts outwards instead of being held in
+        const linkStrength = l => {
+            const r = avgRating(idOf(l.source), idOf(l.target));
+            if (r != null && r < 0) return 0;
+            return 0.35 / Math.max(1, Math.min(degree.get(idOf(l.source)) || 1, degree.get(idOf(l.target)) || 1));
+        };
+        // minimum spacing: nodes keep a clear circle of about a node plus its knots (graph units, independent of zoom)
+        function collideForce() {
+            let ns = [];
+            const minD = R * 3.2;
+            const f = alpha => {
+                for (let i = 0; i < ns.length; i++)
+                    for (let j = i + 1; j < ns.length; j++) {
+                        const a = ns[i], b = ns[j];
+                        let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+                        if (d >= minD) continue;
+                        if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
+                        const push = (minD - d) / d * 0.5 * Math.min(1, alpha * 4 + 0.3);
+                        a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
+                    }
+            };
+            f.initialize = n => { ns = n; };
+            return f;
+        }
         function hashAngle(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 360) * Math.PI / 180; }
         const idOf = v => typeof v === "object" ? v.id : v;
         const isDirect = (a, b) => linkObjs.has(a < b ? a + "|" + b : b + "|" + a);
@@ -288,13 +317,20 @@
                     keep.set(k, l); direct.push([idOf(l.source), idOf(l.target)]);
                 }
             linkObjs = keep;
+            const ends = [];
+            for (const [a, b] of direct) { const x = op(a, b), y = op(b, a); if (x) ends.push(x.r); if (y) ends.push(y.r); }
+            ends.sort((x, y) => x - y);
+            ratingMedian = !ends.length ? 0 : ends.length % 2 ? ends[ends.length >> 1] : (ends[ends.length / 2 - 1] + ends[ends.length / 2]) / 2;
             degree.clear();
             for (const [a, b] of direct) { degree.set(a, (degree.get(a) || 0) + 1); degree.set(b, (degree.get(b) || 0) + 1); }
             const key = [...nodes.keys()].sort().join(",") + "#" + [...keep.keys()].sort().join(",");
             const lengths = [...keep.values()].map(l => restLength(idOf(l.source), idOf(l.target)));
             const changed = [...keep.values()].some((l, i) => !l.len || Math.abs(l.len - lengths[i]) > l.len * 0.1);
             [...keep.values()].forEach((l, i) => l.len = lengths[i]);
-            if (key !== topoKey) { topoKey = key; fg.graphData({ nodes: [...nodes.values()], links: [...keep.values()] }); }
+            if (key !== topoKey) {
+                topoKey = key; fg.graphData({ nodes: [...nodes.values()], links: [...keep.values()] });
+                fg.d3Force("charge").strength(-420 * Math.sqrt(Math.max(1, nodes.size) / 10));   // more nodes: more room
+            }
             else if (changed) { fg.d3Force("link").distance(l => l.len || L0).strength(linkStrength); fg.d3ReheatSimulation(); }
             setInfo();
             if (!fitted && nodes.size) { fitted = true; setTimeout(() => fg && fg.zoomToFit(600, 50), 2500); }
@@ -568,7 +604,8 @@
                 .enablePanInteraction(() => focused)
                 .enableNodeDrag(false);
             fg.d3Force("link").distance(l => l.len || L0).strength(linkStrength);
-            fg.d3Force("charge").strength(-420).distanceMax(900);
+            fg.d3Force("charge").strength(-420).distanceMax(1200);
+            fg.d3Force("collide", collideForce());
             new ResizeObserver(() => fg && alive && fg.width(host.clientWidth).height(host.clientHeight)).observe(host);
             if (pending) { const p = pending; pending = null; update(p); }
         }).catch(err => { info.textContent = "graph library not loaded: " + err.message; });

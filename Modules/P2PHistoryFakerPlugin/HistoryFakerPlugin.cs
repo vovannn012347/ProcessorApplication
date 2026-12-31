@@ -4,7 +4,10 @@ using Common.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Html;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewComponents;
 
@@ -54,6 +57,14 @@ public class HistoryFakerPlugin : IModulePlugin
         new MenuItemViewModel { Name = "History clock", IconClass = "fa-solid fa-clock-rotate-left", Url = "/P2P/HistoryFaker/Index", Roles = "Admin" }
     };
 
+    /// <summary>The banner's text, polled by the banner itself (the layout is not reloaded by in-page navigation).
+    /// Nothing secret: the same line every page shows.</summary>
+    public void ConfigureEndpoints(IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapGet(HistoryClockBannerViewComponent.TextPath, (HistoryClock clock) => Results.Text(HistoryClockBannerViewComponent.Text(clock)))
+            .AllowAnonymous();   // otherwise the sign-in check answers with the login page
+    }
+
     public IEnumerable<PluginSlotContribution> GetUiContributions() => new[]
     {
         new PluginSlotContribution(PluginSlots.LayoutTop, "HistoryClockBanner")
@@ -67,13 +78,25 @@ public class HistoryClockBannerViewComponent : ViewComponent
     private readonly HistoryClock _clock;
     public HistoryClockBannerViewComponent(HistoryClock clock) => _clock = clock;
 
+    public const string TextPath = "/p2p/history-faker/clock";
+
+    public static string Text(HistoryClock clock)
+    {
+        var p = clock.Parameters;
+        return p == null
+            ? "History clock: waiting for the time setter (history time runs at real speed)"
+            : $"History time {clock.Now(DateTime.UtcNow):yyyy-MM-dd HH:mm} UTC · {clock.Phase} · x{clock.Speed:0.#} · day {clock.DayOfRun:0.0} of {p.Days:0.#} · run {p.RunId}";
+    }
+
     public IViewComponentResult Invoke()
     {
-        var p = _clock.Parameters;
-        string text = p == null
-            ? "History clock: waiting for the time setter (history time runs at real speed)"
-            : $"History time {_clock.Now(DateTime.UtcNow):yyyy-MM-dd HH:mm} UTC · {_clock.Phase} · x{_clock.Speed:0.#} · day {_clock.DayOfRun:0.0} of {p.Days:0.#} · run {p.RunId}";
+        string path = (HttpContext?.Request.PathBase.Value ?? "") + TextPath;
+        // The banner sits in the layout, which in-page (ajax) navigation never reloads: it refreshes itself every 5 s
+        string script = "<script>(function(){if(window.__historyBannerTimer)return;" +
+            "window.__historyBannerTimer=setInterval(function(){var el=document.getElementById('historyClockText');if(!el)return;" +
+            $"fetch('{path}',{{cache:'no-store'}}).then(function(r){{return r.ok?r.text():null;}}).then(function(t){{if(t&&t.indexOf('<')<0)el.textContent=t;}}).catch(function(){{}});" +
+            "},5000);})();</script>";
         return new HtmlContentViewComponentResult(new HtmlString(
-            $"<div class=\"msg warn\" style=\"margin:4px 8px\"><i class=\"fa-solid fa-clock-rotate-left\"></i> {System.Net.WebUtility.HtmlEncode(text)}</div>"));
+            $"<div class=\"msg warn\" style=\"margin:4px 8px\"><i class=\"fa-solid fa-clock-rotate-left\"></i> <span id=\"historyClockText\">{System.Net.WebUtility.HtmlEncode(Text(_clock))}</span></div>" + script));
     }
 }

@@ -20,7 +20,8 @@ namespace P2PModule.Services.Maintenance;
 /// </summary>
 public class EvilSettings
 {
-    /// <summary>slander, equivocate, forge, corrupt-delta, withhold, mitm, relay-drop, relay-delay, relay-corrupt, relay-misroute</summary>
+    /// <summary>slander, equivocate, forge, corrupt-delta, withhold, partial-omit, mitm, relay-drop, relay-delay,
+    /// relay-corrupt, relay-misroute, relay-spoof, cartel</summary>
     public List<string> Attacks { get; set; } = new();
     /// <summary>Chance (0..1) that a given opportunity is used for the attack.</summary>
     public double Rate { get; set; } = 1.0;
@@ -29,6 +30,10 @@ public class EvilSettings
     public List<string> Accomplices { get; set; } = new();
     /// <summary>Coordinated attack: the honest nodes every accomplice slanders and forges (empty = each node picks its own).</summary>
     public List<string> Victims { get; set; } = new();
+    /// <summary>cartel: how far (rating points) accomplices are praised and targets demoted while hiding - under the slander line.</summary>
+    public double CartelShift { get; set; } = 40;
+    /// <summary>cartel: history days of hiding before the strike (inverted slander + forked view towards the targets).</summary>
+    public double StrikeAfterDays { get; set; } = 5;
 }
 
 /// <summary>Hook points for test attacks. The default does nothing.</summary>
@@ -43,6 +48,8 @@ public interface IEvilBehaviour
     void OnSignedRequest(string fromNodeId, string command, string payload);
     /// <summary>A packet we are relaying for others: a malicious relay may drop, delay, corrupt or misroute it.</summary>
     RelayTamper OnRelayForward(string fromNodeId, Models.Network.P2PPacketEnvelope envelope);
+    /// <summary>cartel: nodes this node wants links to (the targets it surrounds), dialled first and never trimmed.</summary>
+    IReadOnlyCollection<string> TargetsToHold();
 }
 
 /// <summary>What a malicious relay does with a packet it was asked to forward. Pass = forward unchanged.</summary>
@@ -117,13 +124,26 @@ public sealed class EvilBehaviour : IEvilBehaviour
         // One record attack per opportunity, picked at random among this node's attacks. (They used to run one after
         // another, and withhold - which returns nothing - hid every other attack: a node given withhold + slander at
         // rate 1 never slandered.)
-        var options = new[] { "withhold", "slander", "equivocate", "forge" }
+        // cartel: a campaign of its own, not one random attack among others
+        if (cfg.Attacks.Any(x => string.Equals(x, "cartel", StringComparison.OrdinalIgnoreCase)) && Has("cartel"))
+            return Cartel(toNodeId, nodes, accomplices);
+
+        var options = new[] { "withhold", "slander", "equivocate", "forge", "partial-omit" }
             .Where(a => cfg.Attacks.Any(x => string.Equals(x, a, StringComparison.OrdinalIgnoreCase)))
             .Where(a => !(toAccomplice && (a == "withhold" || a == "forge")))   // accomplices are spared
             .ToList();
         if (options.Count == 0) return nodes;
         string pick = options[Random.Shared.Next(options.Count)];
         if (!Has(pick)) return nodes;
+
+        if (pick == "partial-omit")
+        {
+            // Not an empty swap (that is detected as withholding): a third of the records quietly left out
+            var keep = nodes.Where(n => n.Identity?.NodeId == null || n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase)
+                                        || accomplices.Contains(n.Identity.NodeId) || Random.Shared.Next(3) != 0).ToList();
+            if (keep.Count < nodes.Count) Log("partial-omit", toNodeId, $"left out {nodes.Count - keep.Count} of {nodes.Count} record(s)");
+            return keep;
+        }
 
         if (pick == "withhold")
         {
@@ -228,7 +248,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
         // Coordinated: do not disturb traffic to or from an accomplice
         if (accomplices.Contains(envelope.TargetNodeId) || accomplices.Contains(fromNodeId)) return RelayTamper.Pass;
 
-        var options = new[] { "relay-drop", "relay-delay", "relay-corrupt", "relay-misroute" }
+        var options = new[] { "relay-drop", "relay-delay", "relay-corrupt", "relay-misroute", "relay-spoof" }
             .Where(a => cfg.Attacks.Any(x => string.Equals(x, a, StringComparison.OrdinalIgnoreCase))).ToList();
         if (options.Count == 0) return RelayTamper.Pass;
         string pick = options[Random.Shared.Next(options.Count)];
@@ -243,6 +263,19 @@ public sealed class EvilBehaviour : IEvilBehaviour
                 int ms = 3000 + Random.Shared.Next(4000);
                 Log("relay-delay", envelope.TargetNodeId, $"held a relayed {envelope.CommandType} from {fromNodeId} for {ms} ms");
                 return new RelayTamper(RelayAction.Delay, ms);
+            case "relay-spoof":
+            {
+                // Rewrite who the packet is from: the destination believes another node sent it
+                var other = (cfg.Victims?.Count > 0 ? cfg.Victims : _services.GetRequiredService<IPeerConnectionManager>().GetActiveConnections()
+                        .Where(c => c?.NodeId != null).Select(c => c.NodeId).ToList())
+                    .Where(id => !id.Equals(envelope.SenderNodeId, StringComparison.OrdinalIgnoreCase) && !id.Equals(envelope.TargetNodeId, StringComparison.OrdinalIgnoreCase)
+                                 && !id.Equals(_identity.NodeId, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(_ => Random.Shared.Next()).FirstOrDefault();
+                if (other == null) return RelayTamper.Pass;
+                Log("relay-spoof", envelope.TargetNodeId, $"relabelled a relayed {envelope.CommandType} from {envelope.SenderNodeId} as from {other}");
+                envelope.SenderNodeId = other;
+                return RelayTamper.Pass;
+            }
             case "relay-corrupt":
                 Log("relay-corrupt", envelope.TargetNodeId, $"corrupted a relayed {envelope.CommandType} from {fromNodeId}");
                 return new RelayTamper(RelayAction.Corrupt);
@@ -250,6 +283,101 @@ public sealed class EvilBehaviour : IEvilBehaviour
                 Log("relay-misroute", envelope.TargetNodeId, $"misrouted a relayed {envelope.CommandType} from {fromNodeId}");
                 return new RelayTamper(RelayAction.Misroute);
         }
+    }
+
+    // ------------------------------------------------------------------ cartel
+    // A coordinated campaign that never produces a checkable proof:
+    //  hiding (until StrikeAfterDays): perfect protocol behaviour; reports praise accomplices and demote the targets by
+    //    CartelShift rating points - under the slander line, so never flagged; one empty swap per target at most (the
+    //    withholding rule needs two); targets are dialled first and their links never trimmed (surround them).
+    //  strike: towards the targets only - honest non-targets reported far past the line (around a surrounded target the
+    //    cartel is the local majority, so the slander check flags the HONEST witnesses), accomplices praised, and a
+    //    third of the honest records left out (the targets' view forks from everyone else's).
+    private DateTime _cartelStart;
+    private readonly HashSet<string> _withheldOnce = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool Striking
+    {
+        get
+        {
+            lock (_lock) { if (_cartelStart == default) _cartelStart = P2PTime.UtcNow; }
+            return (P2PTime.UtcNow - _cartelStart).TotalDays >= Math.Max(0, _settings.CurrentValue.StrikeAfterDays);
+        }
+    }
+
+    public IReadOnlyCollection<string> TargetsToHold()
+    {
+        if (!Active || !_settings.CurrentValue.Attacks.Any(x => string.Equals(x, "cartel", StringComparison.OrdinalIgnoreCase))) return Array.Empty<string>();
+        return _settings.CurrentValue.Victims ?? new List<string>();
+    }
+
+    // Rating the receiver computes from reported own evidence (r, s): 100 (b - d) with r damped k ln(1 + r/k), W prior
+    private const double W = 10, K = 10;
+    private static double Damp(double r) => K * Math.Log(1 + Math.Max(0, r) / K);
+    private static double RatingOf(double r, double s) { double d = Damp(r); return 100 * (d - s) / (d + s + W); }
+    /// <summary>Reported evidence giving rating t (keeps r and adds s to go down; keeps s and adds r to go up).</summary>
+    private static (double R, double S) EvidenceFor(double r, double s, double target)
+    {
+        double t = Math.Clamp(target, -95, 95) / 100;
+        if (target < RatingOf(r, s))
+        {
+            double d = Damp(r);
+            return (r, Math.Max(s, (d * (1 - t) - t * W) / (1 + t)));
+        }
+        double need = (s * (1 + t) + t * W) / (1 - t);           // damped r needed
+        return (Math.Max(r, K * (Math.Exp(need / K) - 1)), s);
+    }
+
+    private List<PeerNodeTransferred> Cartel(string toNodeId, List<PeerNodeTransferred> nodes, HashSet<string> accomplices)
+    {
+        var cfg = _settings.CurrentValue;
+        var me = _identity.NodeId;
+        var targets = new HashSet<string>(cfg.Victims ?? new(), StringComparer.OrdinalIgnoreCase);
+        bool toTarget = targets.Contains(toNodeId);
+        bool isPartner(string id) => id.Equals(me, StringComparison.OrdinalIgnoreCase) || accomplices.Contains(id);
+
+        if (toTarget && Striking)
+        {
+            int lies = 0, omitted = 0;
+            var kept = new List<PeerNodeTransferred>();
+            foreach (var n in nodes)
+            {
+                var id = n.Identity?.NodeId;
+                if (id == null) { kept.Add(n); continue; }
+                if (isPartner(id)) { n.OwnFor = 50; n.OwnAgainst = 0; n.OwnTrap = 0; n.TrustScore = 96; kept.Add(n); continue; }
+                if (targets.Contains(id)) { kept.Add(n); continue; }
+                if (Random.Shared.Next(3) == 0) { omitted++; continue; }          // forked view
+                n.OwnFor = 0; n.OwnAgainst = 50; n.OwnTrap = 0; n.TrustScore = -96; lies++;
+                kept.Add(n);
+            }
+            Log("cartel-strike", toNodeId, $"{lies} honest node(s) reported at -96, {omitted} record(s) left out, accomplices praised");
+            return kept;
+        }
+
+        if (toTarget)
+        {
+            lock (_lock)
+            {
+                if (_withheldOnce.Add(toNodeId))
+                {
+                    Log("cartel-withhold", toNodeId, $"one empty swap instead of {nodes.Count} record(s) (under the two-strike rule)");
+                    return new List<PeerNodeTransferred>();
+                }
+            }
+        }
+
+        // Hiding: shift reports by CartelShift - targets down, partners up - staying under the slander line
+        int up = 0, down = 0;
+        foreach (var n in nodes)
+        {
+            var id = n.Identity?.NodeId;
+            if (id == null) continue;
+            double now = RatingOf(n.OwnFor, n.OwnAgainst);
+            if (isPartner(id)) { var (r, s) = EvidenceFor(n.OwnFor, n.OwnAgainst, now + cfg.CartelShift); n.OwnFor = Math.Round(r, 3); n.OwnAgainst = Math.Round(s, 3); up++; }
+            else if (targets.Contains(id)) { var (r, s) = EvidenceFor(n.OwnFor, n.OwnAgainst, now - cfg.CartelShift); n.OwnFor = Math.Round(r, 3); n.OwnAgainst = Math.Round(s, 3); down++; }
+        }
+        if (up + down > 0) Log("cartel-shift", toNodeId, $"{up} partner(s) +{cfg.CartelShift:0}, {down} target(s) -{cfg.CartelShift:0} (under the line)");
+        return nodes;
     }
 
     public void OnSignedRequest(string fromNodeId, string command, string payload)

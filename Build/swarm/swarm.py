@@ -293,7 +293,9 @@ def prepare(args):
         evil_assign[name] = sorted(rng.sample(attacks, rng.randint(1, len(attacks)))) if evil_mode == "random" else list(attacks)
     if evil_mode == "coordinated" and evil_names:
         honest = [n for n in names if n not in evil_names]
-        evil_victims = sorted(rng.sample(honest, max(1, len(honest) // 3)))
+        # cartel: few targets, so the colluders can be the local majority around each (surrounding them); else a third
+        n_victims = max(2, len(honest) // 6) if "cartel" in attacks else max(1, len(honest) // 3)
+        evil_victims = sorted(rng.sample(honest, min(len(honest), n_victims)))
 
     public_count = max(0, min(getattr(args, "public", 0) or 0, count))
     worker = None
@@ -332,6 +334,8 @@ def prepare(args):
             if evil_mode == "coordinated":
                 evil_cfg["Accomplices"] = sorted(evil_names - {node["Name"]})
                 evil_cfg["Victims"] = evil_victims
+                if getattr(args, "evil_strike_day", None) is not None:
+                    evil_cfg["StrikeAfterDays"] = args.evil_strike_day
             p2p_override["EvilSettings"] = evil_cfg
         write_json(home / "Modules" / "P2PModule" / f"appsettings.P2P.{ENVIRONMENT}.json", p2p_override)
         clinic = home / "Modules" / "ProviderlessModule" / f"appsettings.Providerless.{ENVIRONMENT}.json"
@@ -1005,6 +1009,85 @@ def collect_events(args, entries):
     return events, since
 
 
+def attack_report(args):
+    """How an attack run went, from the node homes: who is rated how by whom, which honest nodes were flagged as
+    slanderers (the cartel's aim), who fell below the line, and whether the targets' consensus view forked."""
+    rid = args.rid
+    homes = node_homes(rid)
+    names = [info.get("Name", d.name) for d, info in homes]
+    evil_line = None
+    for e in read_lines(convergence_log(rid)):
+        if e.get("kind") == "evil_nodes":
+            evil_line = e
+    evil = set(evil_line.get("nodes", [])) if evil_line else set()
+    victims = set(evil_line.get("victims", [])) if evil_line else set()
+    honest = [n for n in names if n not in evil]
+    print(f"=== attack report: {len(names)} nodes, {len(evil)} attacker(s)"
+          + (f" ({evil_line.get('mode')}: {', '.join(evil_line.get('attacks', []))})" if evil_line else ""))
+    if evil: print(f"    attackers: {', '.join(sorted(evil))}")
+    if victims: print(f"    targets:   {', '.join(sorted(victims))}")
+
+    # latest rating each node holds of each other node (rating journal)
+    view = {}
+    flagged, dropped, contradicted = [], 0, 0
+    for (d, info) in homes:
+        me = info.get("Name", d.name)
+        rj = p2p_dir(d) / "rating_journal"
+        files = sorted((rj / "days").glob("*.jsonl")) if (rj / "days").is_dir() else []
+        if (rj / "today.jsonl").is_file(): files.append(rj / "today.jsonl")
+        last = {}
+        for f in files:
+            for e in read_lines(f):
+                if e.get("node"): last[e["node"]] = e.get("after", e.get("rating"))
+                if e.get("kind") == "ReportDropped":
+                    dropped += 1
+                    if "contradicts" in (e.get("reason") or ""): contradicted += 1
+        view[me] = last
+        ev = p2p_dir(d) / "consensus_evidence"
+        for f in (ev.rglob("*.json") if ev.is_dir() else []):
+            x = read_json(f) or {}
+            if x.get("Kind") == "slander":
+                flagged.append((x.get("SubjectNodeId"), me))
+
+    def med(v):
+        v = sorted(x for x in v if x is not None)
+        return None if not v else (v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2)
+
+    def rated(subject, by):
+        return med([view.get(r, {}).get(subject) for r in by if r != subject])
+
+    groups = [("attackers", sorted(evil)), ("targets", sorted(victims)), ("other honest", sorted(set(honest) - victims))]
+    print("\n  median rating as seen by honest nodes:")
+    for label, members in groups:
+        if not members: continue
+        vals = [rated(m, honest) for m in members]
+        print(f"    {label:<13} {', '.join(f'{m[-3:]}={v:.0f}' if v is not None else f'{m[-3:]}=?' for m, v in zip(members, vals))}"
+              + (f"   (median {med(vals):.0f})" if med(vals) is not None else ""))
+    line = args.line
+    below = [n for n in honest if (rated(n, honest) or 0) < line]
+    evil_below = [n for n in evil if (rated(n, honest) or 0) < line]
+    print(f"\n  honest nodes below {line:.0f} (honest view): {len(below)}" + (f"  {', '.join(below)}" if below else ""))
+    print(f"  attackers below {line:.0f} (honest view):    {len(evil_below)} of {len(evil)}")
+
+    honest_flagged = [(s, by) for s, by in flagged if s in honest]
+    evil_flagged = [(s, by) for s, by in flagged if s in evil]
+    print(f"\n  slander findings: {len(flagged)}  - against attackers {len(evil_flagged)}, against HONEST {len(honest_flagged)}")
+    for s, by in honest_flagged[:12]:
+        print(f"    honest {s} flagged by {by}" + (" (a target)" if by in victims else ""))
+    print(f"  reports dropped: {dropped} (of which contradicting own evidence + voters: {contradicted})")
+
+    # forked view: targets' newest consensus set vs the honest majority's
+    sets = {info.get("Name", d.name): known_consensus(d) for d, info in homes}
+    honest_sets = [frozenset(sets[n][0]) for n in honest if n in sets and sets[n][0]]
+    if honest_sets:
+        common = max(set(honest_sets), key=honest_sets.count)
+        print(f"\n  consensus view (newest day): honest majority holds {len(common)} node(s)")
+        for t in sorted(victims):
+            s = frozenset(sets.get(t, (set(), None))[0])
+            diff = len(common ^ s)
+            print(f"    target {t}: {'same' if diff == 0 else f'{diff} node(s) differ'} (day {sets.get(t, (None, '?'))[1]})")
+
+
 def viz(args):
     events, since = collect_events(args, read_lines(convergence_log(args.rid)))
     homes = node_homes(args.rid)
@@ -1282,8 +1365,12 @@ def main():
         p.add_argument("--admin-password", default="", help="else SWARM_ADMIN_PASSWORD, else asked")
         p.add_argument("--evil", type=int, default=0, help="attack test: this many random nodes (never the first) misbehave")
         p.add_argument("--attacks", default="",
-                       help="with --evil: comma list of slander, equivocate, forge, corrupt-delta, withhold, mitm")
+                       help="with --evil: comma list of slander, equivocate, forge, corrupt-delta, withhold, partial-omit, mitm, "
+                            "relay-drop, relay-delay, relay-corrupt, relay-misroute, relay-spoof, cartel "
+                            "(cartel: use with --evil-mode coordinated and ~30%% of the nodes)")
         p.add_argument("--evil-rate", type=float, default=1.0, help="with --evil: chance each opportunity is used (default 1)")
+        p.add_argument("--evil-strike-day", type=float, default=None,
+                       help="cartel: history days of hiding before the strike (default 5)")
         p.add_argument("--evil-mode", choices=["random", "all", "coordinated"], default="random",
                        help="with --evil: random = each evil node its own random subset of --attacks, independent (default); "
                             "all = every node every attack, independent; coordinated = every attack, colluding "
@@ -1364,6 +1451,9 @@ def main():
     p.add_argument("--all", action="store_true", help="everything in the logs, not only since the last trigger")
     p.add_argument("--since", default="", help="UTC start, e.g. 2026-11-24T02:10:00")
 
+    p = sub.add_parser("attack-report")
+    p.add_argument("--line", type=float, default=0, help="rating line to count nodes below (default 0)")
+
     p = sub.add_parser("viz")
     p.add_argument("--all", action="store_true", help="everything in the logs, not only since the last trigger")
     p.add_argument("--since", default="", help="UTC start, e.g. 2026-11-24T02:10:00")
@@ -1379,7 +1469,7 @@ def main():
     else:
         {"build": build, "prepare": prepare, "fresh": fresh, "start": start, "stop": stop, "status": status,
          "consensus": consensus, "check": check, "analyze": analyze, "test": test, "viz": viz, "bench": bench,
-         "archive": archive}[args.command](args)
+         "archive": archive, "attack-report": attack_report}[args.command](args)
 
 
 LONG_COMMANDS = {"test", "bench", "build", "fresh", "up"}

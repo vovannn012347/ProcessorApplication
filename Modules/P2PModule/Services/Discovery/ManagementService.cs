@@ -40,6 +40,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     private readonly IConsensusSessionManager _sessions;
     private readonly IGenericChannelSyncService _channelSync;
     private readonly IRatingService _ratingService;
+    private readonly P2PModule.Services.Maintenance.IEvilBehaviour? _evil;   // swarm test only (cartel surrounds targets)
 
     // Extra-link trimming: links opened for a consensus session, a delta or a pull are dialled as "outbound" too,
     // and gossip keeps them from ever going idle, so after a session every node stayed linked to most of the swarm.
@@ -71,8 +72,10 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
        IConsensusMergeEngine mergeEngine,
        IConsensusSessionManager sessions,
        IGenericChannelSyncService channelSync,
-       IRatingService ratingService)
+       IRatingService ratingService,
+       P2PModule.Services.Maintenance.IEvilBehaviour? evil = null)
     {
+        _evil = evil;
         _ratingService = ratingService;
         _sessions = sessions;
         _channelSync = channelSync;
@@ -225,6 +228,16 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                         c.PeerConnection.connectionState == SIPSorcery.Net.RTCPeerConnectionState.connected)
             .ToList();
 
+        // Swarm test (cartel): dial the targets this node surrounds, whatever the slot count
+        foreach (var t in _evil?.TargetsToHold() ?? Array.Empty<string>())
+        {
+            if (currentOutbounds.Any(o => o.NodeId.Equals(t, StringComparison.OrdinalIgnoreCase)) ||
+                inboundConnections.Any(i => i.NodeId.Equals(t, StringComparison.OrdinalIgnoreCase))) continue;
+            var peer = _peerTracker.GetPeer(t);
+            if (peer?.Identity?.SignalingEndpoints == null) continue;
+            await _connectionManager.ConnectPeerAsync(t, peer.Identity.SignalingEndpoints.ToArray(), OutboundConnectionType);
+        }
+
         int targetConnections = _settings.CurrentValue.TargetOutboundConnections;
         if (currentOutbounds.Count < targetConnections)
         {
@@ -279,8 +292,9 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         if (now - _lastBusyUtc < ExtraLinkQuietPeriod) return 0;
 
         var cared = GetCaredForNodeIds();
+        var hold = new HashSet<string>(_evil?.TargetsToHold() ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
         var extra = _connectionManager.GetActiveConnections()
-            .Where(c => c?.NodeId != null &&
+            .Where(c => c?.NodeId != null && !hold.Contains(c.NodeId) &&
                         c.ConnectionTypes.Contains(OutboundConnectionType) &&
                         c.ConnectionTypes.All(t => t == OutboundConnectionType) &&   // not inbound / temporary / relay
                         !cared.Contains(c.NodeId) &&

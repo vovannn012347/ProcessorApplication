@@ -32,6 +32,20 @@ public class OpinionInfo
     public double U { get; set; }     // uncertainty
     public double For { get; set; }   // positive evidence (raw)
     public double Against { get; set; }
+    /// <summary>Why it is down: our own reasons and those other nodes signed into their bundles (newest first, a few).</summary>
+    public List<ReasonInfo> Why { get; set; } = new();
+}
+
+public class ReasonInfo
+{
+    public string By { get; set; } = string.Empty;   // who saw it
+    public bool Own { get; set; }
+    public string Kind { get; set; } = string.Empty;
+    public int Count { get; set; }
+    public double Weight { get; set; }
+    public string First { get; set; } = string.Empty;
+    public string Last { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
 }
 
 /// <summary>What one node reports about itself.</summary>
@@ -107,6 +121,11 @@ public class NodeStatusBuilder
                 {
                     R = Math.Round(o.Rating, 1), B = Math.Round(o.Belief, 3), D = Math.Round(o.Disbelief, 3), U = Math.Round(o.Uncertainty, 3),
                     For = Math.Round(o.For, 2), Against = Math.Round(o.Against, 2),
+                    Why = _rating.GetReasons(id).Take(6).Select(k => new ReasonInfo
+                    {
+                        By = k.Reporter, Own = k.Own, Kind = k.Reason.Kind, Count = k.Reason.Count, Weight = k.Reason.Weight,
+                        First = k.Reason.First, Last = k.Reason.Last, Text = k.Reason.Text,
+                    }).ToList(),
                 };
             }
         }

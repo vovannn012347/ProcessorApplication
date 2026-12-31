@@ -24,10 +24,18 @@ public class TrustBundle
         var sb = new StringBuilder("PTRUST-V1|").Append(Origin).Append('|').Append(CreatedUtc.Ticks).Append('|')
             .Append(Convert.ToBase64String(VerifyKey));
         foreach (var i in Items.OrderBy(i => i.NodeId, StringComparer.Ordinal))
+        {
             sb.Append('|').Append(i.NodeId).Append(':')
               .Append(i.For.ToString("R", CultureInfo.InvariantCulture)).Append(':')
               .Append(i.Against.ToString("R", CultureInfo.InvariantCulture)).Append(':')
               .Append(i.Trap.ToString("R", CultureInfo.InvariantCulture));
+            // Reasons are signed too (appended only when present, so bundles without them hash as before)
+            if (i.Reasons != null)
+                foreach (var r in i.Reasons)
+                    sb.Append("|R:").Append(r.Kind).Append(':').Append(r.Count).Append(':')
+                      .Append(r.Weight.ToString("R", CultureInfo.InvariantCulture)).Append(':')
+                      .Append(r.First).Append(':').Append(r.Last).Append(':').Append(r.Text);
+        }
         return SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
     }
 }

@@ -47,7 +47,24 @@ public class TrustReportItem
     public double For { get; set; }
     public double Against { get; set; }
     public double Trap { get; set; }
+    /// <summary>Why the evidence against is there (own observations only, newest kinds first). Signed with the bundle;
+    /// an explanation for nodes that never saw it themselves, it does not change any rating by itself.</summary>
+    public List<TrustReason>? Reasons { get; set; }
 }
+
+/// <summary>One kind of problem a node saw from another: how often, how much evidence against it added, on which days.</summary>
+public class TrustReason
+{
+    public string Kind { get; set; } = string.Empty;
+    public int Count { get; set; }
+    public double Weight { get; set; }
+    public string First { get; set; } = string.Empty;   // yyyy-MM-dd (history day)
+    public string Last { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;    // the latest reason, as logged
+}
+
+/// <summary>A reason as we know it: ours, or from a reporter's signed bundle.</summary>
+public readonly record struct KnownReason(string Reporter, bool Own, TrustReason Reason);
 
 public interface IRatingService
 {
@@ -93,6 +110,10 @@ public interface IRatingService
 
     /// <summary>Own evidence about every node we have any on (for exchanging with peers).</summary>
     List<TrustReportItem> GetOwnReports();
+
+    /// <summary>Why a node's rating is down: our own reasons plus those other nodes signed into their bundles
+    /// (what a newcomer that never saw the node can read). Newest first.</summary>
+    List<KnownReason> GetReasons(string nodeId);
 
     /// <summary>Rating -100..100 with administrative overrides applied (if asked).</summary>
     double GetEffectiveTrustScore(string nodeId, bool applyOverrides = true);
@@ -226,6 +247,7 @@ public class RatingService : IRatingService
             st.EvidenceFor += dFor;
             st.EvidenceAgainst += dAgainst;
             st.EvidenceTrap += dTrap;
+            if (dAgainst + dTrap > 0) AddReasonLocked(st, ev.ToString(), dAgainst + dTrap, reason, now);
             after = OpinionLocked(nodeId, st, true).Rating;
             return after;
         });
@@ -338,8 +360,49 @@ public class RatingService : IRatingService
             item.For = Math.Round(r, 4);
             item.Against = Math.Round(s, 4);
             item.Trap = Math.Round(trap, 4);
+            var reasons = LiveReasons(st, P2PTime.UtcNow);
+            if (reasons.Count > 0 && item.Against + item.Trap > 0.001)
+                item.Reasons = reasons.Select(r => new TrustReason { Kind = r.Kind, Count = r.Count, Weight = r.Weight, First = r.First, Last = r.Last, Text = r.Text }).ToList();
         }
         return item;
+    }
+
+    private const int MaxReasonKinds = 6;
+    private const int MaxReasonAgeDays = 14;
+
+    private static void AddReasonLocked(NodePersistentState st, string kind, double weight, string text, DateTime now)
+    {
+        string day = now.ToString("yyyy-MM-dd");
+        var r = st.Reasons.FirstOrDefault(x => x.Kind == kind);
+        if (r == null) { r = new TrustReason { Kind = kind, First = day }; st.Reasons.Add(r); }
+        r.Count++;
+        r.Weight = Math.Round(r.Weight + weight, 3);
+        r.Last = day;
+        r.Text = text.Length > 140 ? text[..140] : text;
+        st.Reasons.Sort((a, b) => string.CompareOrdinal(b.Last, a.Last));
+        if (st.Reasons.Count > MaxReasonKinds) st.Reasons.RemoveRange(MaxReasonKinds, st.Reasons.Count - MaxReasonKinds);
+    }
+
+    private static List<TrustReason> LiveReasons(NodePersistentState st, DateTime now)
+    {
+        string oldest = now.AddDays(-MaxReasonAgeDays).ToString("yyyy-MM-dd");
+        return st.Reasons.Where(r => string.CompareOrdinal(r.Last, oldest) >= 0).ToList();
+    }
+
+    public List<KnownReason> GetReasons(string nodeId)
+    {
+        var list = new List<KnownReason>();
+        if (string.IsNullOrEmpty(nodeId)) return list;
+        var st = _peerTracker.GetPeerIndex(nodeId);
+        if (st != null) lock (st) foreach (var r in LiveReasons(st, P2PTime.UtcNow)) list.Add(new KnownReason(SelfId, true, r));
+        foreach (var b in GetBundles())
+        {
+            if (b.Origin.Equals(nodeId, StringComparison.OrdinalIgnoreCase) || IsSelf(b.Origin)) continue;
+            var item = b.Items.FirstOrDefault(i => i.NodeId.Equals(nodeId, StringComparison.OrdinalIgnoreCase));
+            if (item?.Reasons == null) continue;
+            foreach (var r in item.Reasons.Take(MaxReasonKinds)) list.Add(new KnownReason(b.Origin, false, r));
+        }
+        return list.OrderByDescending(k => k.Reason.Last, StringComparer.Ordinal).ThenByDescending(k => k.Reason.Weight).ToList();
     }
 
     public List<TrustReportItem> GetOwnReports()

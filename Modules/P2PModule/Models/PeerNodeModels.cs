@@ -148,6 +148,8 @@ public class NodePersistentState
     public double AgreementFor { get; set; }
     public double AgreementAgainst { get; set; }
     public DateTime AgreementUpdated { get; set; } = DateTime.MinValue;
+    /// <summary>Why our evidence against it is there (kind, count, days, last text): shared, signed, in our trust bundle.</summary>
+    public List<P2PModule.Services.Rating.TrustReason> Reasons { get; set; } = new();
     /// <summary>Other nodes' own evidence about this node, by reporter (one step only: reporters pass only their own).</summary>
     public Dictionary<string, TrustReport> Reports { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }

@@ -452,7 +452,17 @@
             const damped = 10 * Math.log(1 + (o.for || 0) / 10);
             return `<div><b>${esc(a)} → ${esc(b)}</b>: rating <b>${o.r}</b> <span class="k">= 100 (b − d)</span><br>` +
                 `<span class="k">b</span> ${o.b} · <span class="k">d</span> ${o.d} · <span class="k">u</span> ${o.u}<br>` +
-                `<span class="k">evidence</span> +${o.for} <span class="k">(${damped.toFixed(2)} after damping)</span> / −${o.against}</div>`;
+                `<span class="k">evidence</span> +${o.for} <span class="k">(${damped.toFixed(2)} after damping)</span> / −${o.against}` +
+                whyText(o.why) + `</div>`;
+        }
+        const KIND = { BadDelta: "bad delta signature", Withheld: "withheld records", ChallengeFailed: "failed challenge",
+            Misbehaviour: "protocol misbehaviour", Slander: "slander", Trapdoor: "cryptographic proof" };
+        function whyText(why) {
+            if (!why || !why.length) return "";
+            const days = r => r.first === r.last ? r.last.slice(5) : `${r.first.slice(5)}…${r.last.slice(5)}`;
+            return `<br><span class="k">why</span>` + why.slice(0, 4).map(r =>
+                `<br>· ${esc(KIND[r.kind] || r.kind)} ×${r.count} <span class="k">(−${r.weight}, ${days(r)}, ${r.own ? "own" : "by " + esc(r.by)})</span>`).join("") +
+                (why.length > 4 ? `<br><span class="k">+${why.length - 4} more</span>` : "");
         }
         function showTip(html, sx, sy) {
             tip.innerHTML = html; tip.style.display = "";

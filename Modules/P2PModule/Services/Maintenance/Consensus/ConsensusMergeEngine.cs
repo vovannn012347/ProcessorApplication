@@ -784,7 +784,12 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             _logger.LogWarning("[Consensus Engine] {NodeId} signed {Count} different records for the same time {Time:u} (reported by {Sources}). Penalizing {NodeId}; evidence kept.",
                 nodeId, versions.Count, seen.Version.Identity.SignatureTime, string.Join(", ", versions.SelectMany(v => v.Sources).Distinct()), nodeId);
 
-            _ratingService.Record(nodeId, TrustEvent.Trapdoor, "equivocation: its own key signed different records for the same time");
+            // The two self-signed records are the proof: kept with the reason, so newcomers can check it themselves
+            var pair = versions.Select(v => v.Identity).Take(2).ToList();
+            if (pair.Count == 2 && TrustProof.VerifyEquivocation(nodeId, TrustProof.EquivocationProof(pair)))
+                _ratingService.RecordProven(nodeId, TrustProof.Equivocation, "equivocation: its own key signed different records for the same time", TrustProof.EquivocationProof(pair));
+            else
+                _ratingService.Record(nodeId, TrustEvent.Trapdoor, "equivocation: its own key signed different records for the same time");
             var subject = await GetWeightedNodeFromStagingHierarchyAsync(operation, nodeId);
             if (subject?.NodeData?.Identity != null && !string.IsNullOrEmpty(subject.NodeData.Identity.NodeId))
                 RefreshStagedOpinion(subject, operation);

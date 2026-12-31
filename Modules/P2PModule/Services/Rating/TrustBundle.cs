@@ -34,7 +34,8 @@ public class TrustBundle
                 foreach (var r in i.Reasons)
                     sb.Append("|R:").Append(r.Kind).Append(':').Append(r.Count).Append(':')
                       .Append(r.Weight.ToString("R", CultureInfo.InvariantCulture)).Append(':')
-                      .Append(r.First).Append(':').Append(r.Last).Append(':').Append(r.Text);
+                      .Append(r.First).Append(':').Append(r.Last).Append(':').Append(r.Text)
+                      .Append(string.IsNullOrEmpty(r.Proof) ? "" : ":P" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(r.Proof))));
         }
         return SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
     }

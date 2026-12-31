@@ -61,6 +61,41 @@ public class TrustReason
     public string First { get; set; } = string.Empty;   // yyyy-MM-dd (history day)
     public string Last { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;    // the latest reason, as logged
+    /// <summary>A proof anyone can check without trusting the reporter (Kind "Equivocation": JSON array of the node's
+    /// own self-signed records with the same signature time and different content). Empty for opinion reasons.</summary>
+    public string? Proof { get; set; }
+}
+
+/// <summary>Checks self-contained proofs carried in reasons.</summary>
+public static class TrustProof
+{
+    public const string Equivocation = "Equivocation";
+
+    public static string EquivocationProof(IEnumerable<PeerImmutableData> versions) =>
+        System.Text.Json.JsonSerializer.Serialize(versions.Take(2).ToList());
+
+    /// <summary>Two records of <paramref name="nodeId"/> signed by the same key for the same time, with different
+    /// content, both signatures valid: the node's own key signed both, so it is proof against the node itself.</summary>
+    public static bool VerifyEquivocation(string nodeId, string? proof)
+    {
+        if (string.IsNullOrEmpty(proof) || proof.Length > 64_000) return false;
+        List<PeerImmutableData>? v;
+        try { v = System.Text.Json.JsonSerializer.Deserialize<List<PeerImmutableData>>(proof); } catch { return false; }
+        if (v == null || v.Count < 2) return false;
+        var a = v[0]; var b = v[1];
+        if (a == null || b == null) return false;
+        if (!a.NodeId.Equals(nodeId, StringComparison.OrdinalIgnoreCase) || !b.NodeId.Equals(nodeId, StringComparison.OrdinalIgnoreCase)) return false;
+        if (a.PublicVerifyKey.Length == 0 || !a.PublicVerifyKey.AsSpan().SequenceEqual(b.PublicVerifyKey)) return false;
+        if (a.SignatureTime != b.SignatureTime) return false;
+        var ha = a.GetNodeDataHash(); var hb = b.GetNodeDataHash();
+        if (ha.AsSpan().SequenceEqual(hb)) return false;
+        try
+        {
+            return P2PModule.Infrastructure.P2PCrypto.TestSignature(ha, a.PublicVerifyKey, a.Signature) &&
+                   P2PModule.Infrastructure.P2PCrypto.TestSignature(hb, b.PublicVerifyKey, b.Signature);
+        }
+        catch { return false; }
+    }
 }
 
 /// <summary>A reason as we know it: ours, or from a reporter's signed bundle.</summary>
@@ -70,6 +105,10 @@ public interface IRatingService
 {
     /// <summary>Records one event as evidence about a node (and in the journal).</summary>
     void Record(string nodeId, TrustEvent ev, string reason, double weight = 1.0);
+
+    /// <summary>A cryptographic proof we checked ourselves (Trapdoor evidence), kept with the reason so it travels in
+    /// our bundle and other nodes can check it too. A proof already recorded for that node is not counted again.</summary>
+    void RecordProven(string nodeId, string kind, string reason, string proof);
 
     /// <summary>
     /// A reporter's own evidence about a subject. Stored per reporter (a newer report replaces the older one) and
@@ -247,7 +286,7 @@ public class RatingService : IRatingService
             st.EvidenceFor += dFor;
             st.EvidenceAgainst += dAgainst;
             st.EvidenceTrap += dTrap;
-            if (dAgainst + dTrap > 0) AddReasonLocked(st, ev.ToString(), dAgainst + dTrap, reason, now);
+            if (dAgainst + dTrap > 0) AddReasonLocked(st, _reasonKindOverride ?? ev.ToString(), dAgainst + dTrap, reason, now, _reasonProof);
             after = OpinionLocked(nodeId, st, true).Rating;
             return after;
         });
@@ -362,7 +401,7 @@ public class RatingService : IRatingService
             item.Trap = Math.Round(trap, 4);
             var reasons = LiveReasons(st, P2PTime.UtcNow);
             if (reasons.Count > 0 && item.Against + item.Trap > 0.001)
-                item.Reasons = reasons.Select(r => new TrustReason { Kind = r.Kind, Count = r.Count, Weight = r.Weight, First = r.First, Last = r.Last, Text = r.Text }).ToList();
+                item.Reasons = reasons.Select(r => new TrustReason { Kind = r.Kind, Count = r.Count, Weight = r.Weight, First = r.First, Last = r.Last, Text = r.Text, Proof = r.Proof }).ToList();
         }
         return item;
     }
@@ -370,7 +409,27 @@ public class RatingService : IRatingService
     private const int MaxReasonKinds = 6;
     private const int MaxReasonAgeDays = 14;
 
-    private static void AddReasonLocked(NodePersistentState st, string kind, double weight, string text, DateTime now)
+    [ThreadStatic] private static string? _reasonKindOverride;
+    [ThreadStatic] private static string? _reasonProof;
+
+    public void RecordProven(string nodeId, string kind, string reason, string proof)
+    {
+        if (string.IsNullOrEmpty(nodeId) || IsSelf(nodeId) || string.IsNullOrEmpty(proof)) return;
+        string hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(proof)));
+        bool seen = false;
+        _peerTracker.UpdateEvidence(nodeId, st =>
+        {
+            if (st.ProofHashes.Contains(hash)) seen = true;
+            else { st.ProofHashes.Add(hash); if (st.ProofHashes.Count > 50) st.ProofHashes.RemoveAt(0); }
+            return OpinionLocked(nodeId, st, true).Rating;
+        });
+        if (seen) return;   // same proof: counted once
+        _reasonKindOverride = kind; _reasonProof = proof;
+        try { Record(nodeId, TrustEvent.Trapdoor, reason); }
+        finally { _reasonKindOverride = null; _reasonProof = null; }
+    }
+
+    private static void AddReasonLocked(NodePersistentState st, string kind, double weight, string text, DateTime now, string? proof = null)
     {
         string day = now.ToString("yyyy-MM-dd");
         var r = st.Reasons.FirstOrDefault(x => x.Kind == kind);
@@ -379,6 +438,7 @@ public class RatingService : IRatingService
         r.Weight = Math.Round(r.Weight + weight, 3);
         r.Last = day;
         r.Text = text.Length > 140 ? text[..140] : text;
+        if (!string.IsNullOrEmpty(proof)) r.Proof = proof;
         st.Reasons.Sort((a, b) => string.CompareOrdinal(b.Last, a.Last));
         if (st.Reasons.Count > MaxReasonKinds) st.Reasons.RemoveRange(MaxReasonKinds, st.Reasons.Count - MaxReasonKinds);
     }
@@ -605,6 +665,11 @@ public class RatingService : IRatingService
         {
             if (string.IsNullOrEmpty(item?.NodeId)) continue;
             RecordReport(bundle.Origin, item.NodeId, item.For, item.Against, item.Trap, "bundle");
+            // Proofs inside the reasons: checked here, they become our own evidence (nobody to trust - the node's
+            // own signatures prove it), and travel on in our bundle
+            foreach (var r in item.Reasons ?? new List<TrustReason>())
+                if (r.Kind == TrustProof.Equivocation && !IsSelf(item.NodeId) && TrustProof.VerifyEquivocation(item.NodeId, r.Proof))
+                    RecordProven(item.NodeId, TrustProof.Equivocation, $"equivocation proof from {bundle.Origin}'s bundle, checked here", r.Proof!);
         }
         lock (_chainLock) _chain = null;
         SaveBundles();

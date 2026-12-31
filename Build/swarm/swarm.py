@@ -1415,8 +1415,10 @@ def main():
 
     def start_options(p):
         p.add_argument("--reingest", choices=["Changed", "Overwrite", "Off"], default="Changed")
-        p.add_argument("--window", choices=["normal", "minimized", "hidden"], default="normal",
-                       help="console window per node (default normal: open, titled with the node name)")
+        p.add_argument("--window", choices=["normal", "minimized", "hidden"], default="minimized",
+                       help="console window per node: minimized (default: opens minimized without taking focus, "
+                            "so it doesn't jump over what you're doing, e.g. over RDP), normal, or hidden (no window; "
+                            "console.log only)")
         p.add_argument("--delay", type=float, default=1.0, help="seconds between node starts (default 1)")
         p.add_argument("--log-level", default="Information", choices=["Trace", "Debug", "Information", "Warning", "Error"],
                        help="node console log level (default Information; Warning saves CPU - console output is drawn per window; the measured event "

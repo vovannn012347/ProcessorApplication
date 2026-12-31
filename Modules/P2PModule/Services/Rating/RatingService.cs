@@ -63,6 +63,17 @@ public interface IRatingService
     /// </summary>
     void ApplyBurnBothEndsAccusation(string accuserNodeId, string accusedNodeId, int accusations, string reason);
 
+    /// <summary>One comparison of a node's reported opinion with the other voters' (agreed = within the line or backed
+    /// by our own evidence). Feeds its opinion agreement, not its rating.</summary>
+    void RecordAgreement(string sourceId, bool agreed);
+
+    /// <summary>Opinion agreement 0..1 (1 = in our group / never compared). Scales its reports' weight and our preference for it.</summary>
+    double GetAgreement(string nodeId);
+
+    /// <summary>Whom we prefer to contact first (mesh slots, consensus partners, wake-up sync): (rating + 100) / 200 x agreement.
+    /// Only an order: what is allowed is still up to the access rules and probation.</summary>
+    double GetPreference(string nodeId);
+
     /// <summary>Removes every report a node gave us (a source caught slandering): the damage to its victims goes at once.
     /// Returns how many subjects had a report from it.</summary>
     int DropReportsFrom(string reporterId, string reason);
@@ -666,9 +677,12 @@ public class RatingService : IRatingService
                 // Its bundles are still relayed; other nodes judge it for themselves.
                 if (!MayVouch(reporter, trustInReporter)) continue;
 
+                // Another opinion group's word counts less (agreement 1 = fully, 0.5 = half)
                 var (dr, ds) = Discount(trustInReporter, rr, ss);
-                R += dr;
-                S += ds;
+                double agree = AgreementOf(rst ?? st, now);
+                if (rst == null) agree = 1;
+                R += dr * agree;
+                S += ds * agree;
             }
         }
         return Opinion(R, S);
@@ -712,6 +726,45 @@ public class RatingService : IRatingService
     /// Whether a node's word counts with us: the access rules' "vote" right, judged on the trust we computed for it
     /// without reports (own evidence or a chain of bundles), so the check does not recurse into the rating.
     /// </summary>
+    public void RecordAgreement(string sourceId, bool agreed)
+    {
+        if (string.IsNullOrEmpty(sourceId) || IsSelf(sourceId)) return;
+        var cfg = _settings.CurrentValue;
+        var now = P2PTime.UtcNow;
+        _peerTracker.UpdateEvidence(sourceId, st =>
+        {
+            var (a, d) = DecayedAgreement(st, now, cfg);
+            st.AgreementFor = a + (agreed ? 1 : 0);
+            st.AgreementAgainst = d + (agreed ? 0 : 1);
+            st.AgreementUpdated = now;
+            return OpinionLocked(sourceId, st, true).Rating;
+        });
+    }
+
+    public double GetAgreement(string nodeId)
+    {
+        var st = string.IsNullOrEmpty(nodeId) ? null : _peerTracker.GetPeerIndex(nodeId);
+        return st == null ? 1 : AgreementOf(st, P2PTime.UtcNow);
+    }
+
+    public double GetPreference(string nodeId) =>
+        IsSelf(nodeId) ? 1 : Math.Clamp((GetOpinion(nodeId).Rating + 100) / 200, 0, 1) * GetAgreement(nodeId);
+
+    private static (double A, double D) DecayedAgreement(NodePersistentState st, DateTime now, RatingSettings cfg)
+    {
+        double days = st.AgreementUpdated == DateTime.MinValue ? 0 : Math.Max(0, (now - st.AgreementUpdated).TotalDays);
+        double k = Math.Exp(-Math.Max(0, cfg.AgreementDecayPerDay) * days);
+        return (st.AgreementFor * k, st.AgreementAgainst * k);
+    }
+
+    private double AgreementOf(NodePersistentState st, DateTime now)
+    {
+        var cfg = _settings.CurrentValue;
+        var (a, d) = DecayedAgreement(st, now, cfg);
+        double p = Math.Max(0.01, cfg.AgreementPrior);
+        return (a + p) / (a + d + p);
+    }
+
     public int DropReportsFrom(string reporterId, string reason)
     {
         if (string.IsNullOrEmpty(reporterId)) return 0;

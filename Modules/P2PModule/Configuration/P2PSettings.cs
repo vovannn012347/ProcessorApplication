@@ -116,6 +116,10 @@ public class RatingSettings
     /// <summary>Evidence against a slanderer per lie: (distance from the median - line) / SlanderExcessScale, so a
     /// report just over the line costs ~0 and a +60 node reported at -96 (106 over the line) costs ~2.1.</summary>
     public double SlanderExcessScale { get; set; } = 50;
+    /// <summary>Opinion agreement a = (agreed + P) / (agreed + disagreed + P): P = AgreementPrior (a node nobody compared yet is in our group, a = 1).</summary>
+    public double AgreementPrior { get; set; } = 2;
+    /// <summary>Decay of the agreement counts per day, so a group drifts back once its opinions converge with ours.</summary>
+    public double AgreementDecayPerDay { get; set; } = 0.05;
     /// <summary>λ_r: decay of evidence for, per day.</summary>
     public double PositiveDecayPerDay { get; set; } = 0.02;
     /// <summary>λ_s: decay of evidence against, per day.</summary>

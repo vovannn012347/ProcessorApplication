@@ -1,4 +1,5 @@
 ﻿// [full-implementation]
+using P2PModule.Services.Rating;
 using System.Text.Json;
 
 using Common.Code;
@@ -38,6 +39,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     private readonly IConsensusMergeEngine _mergeEngine;
     private readonly IConsensusSessionManager _sessions;
     private readonly IGenericChannelSyncService _channelSync;
+    private readonly IRatingService _ratingService;
 
     // Extra-link trimming: links opened for a consensus session, a delta or a pull are dialled as "outbound" too,
     // and gossip keeps them from ever going idle, so after a session every node stayed linked to most of the swarm.
@@ -68,8 +70,10 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
        IConsensusStore consensusStore,
        IConsensusMergeEngine mergeEngine,
        IConsensusSessionManager sessions,
-       IGenericChannelSyncService channelSync)
+       IGenericChannelSyncService channelSync,
+       IRatingService ratingService)
     {
+        _ratingService = ratingService;
         _sessions = sessions;
         _channelSync = channelSync;
         _identity = identity;
@@ -245,7 +249,9 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                 !activeOutboundIds.Contains(c.Identity.NodeId) &&
                 activeInboundIds.Contains(c.Identity.NodeId)).ToList();
 
-            var prioritizedPool = preferredCandidates.Concat(fallbackCandidates).ToList();
+            // Our group first (rating x opinion agreement); others are still dialled when ours run out
+            var prioritizedPool = preferredCandidates.OrderByDescending(c => _ratingService.GetPreference(c.Identity.NodeId))
+                .Concat(fallbackCandidates.OrderByDescending(c => _ratingService.GetPreference(c.Identity.NodeId))).ToList();
 
             foreach (var candidate in prioritizedPool)
             {
@@ -322,7 +328,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
                 _peerTracker.GetPeer(c.NodeId)?.Identity.Roles.Contains("tracker") == true).ToList();
 
             targets = untriedTrackers.Any() ? untriedTrackers :
-                untried.OrderByDescending(c => _peerTracker.GetPeer(c.NodeId)?.TrustScore ?? 0).ToList();
+                untried.OrderByDescending(c => _ratingService.GetPreference(c.NodeId)).ToList();
 
             if (targets.Count == 0)
             {

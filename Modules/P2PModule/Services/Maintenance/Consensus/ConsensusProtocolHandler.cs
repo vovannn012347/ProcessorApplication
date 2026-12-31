@@ -1667,7 +1667,8 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         {
             // Merge with neighbours only (nodes we hold a live connection to). Everyone else is reached through
             // their deltas and, for single gaps, a pull of the missing records - not by dialling every node (O(n^2)).
-            var neighbours = trackerCandidates.Where(IsConnected).ToList();
+            // Our group first (rating x opinion agreement); the others are still visited after them
+            var neighbours = trackerCandidates.Where(IsConnected).OrderByDescending(_ratingService.GetPreference).ToList();
             if (neighbours.Count == 0)
                 neighbours = trackerCandidates.OrderBy(_ => Random.Shared.Next()).Take(ConsensusFanout(trackerCandidates.Count)).ToList();
             _sessionManager.QueueNodesToVisit(neighbours);
@@ -2002,7 +2003,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
     private void QueueNeighboursToVisit(IEnumerable<string> nodeIds)
     {
         var all = nodeIds.Where(id => !string.IsNullOrEmpty(id)).ToList();
-        var neighbours = all.Where(IsConnected).ToList();
+        var neighbours = all.Where(IsConnected).OrderByDescending(_ratingService.GetPreference).ToList();
         _sessionManager.QueueNodesToVisit(neighbours);
         if (all.Count > neighbours.Count)
             _logger.LogDebug("[Consensus Protocol] {Skipped} node(s) learned in this merge are not neighbours; not visiting them (deltas/pulls cover them).", all.Count - neighbours.Count);

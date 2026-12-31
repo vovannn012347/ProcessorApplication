@@ -143,6 +143,11 @@ public class NodePersistentState
     /// <summary>Evidence against that is not our own observation (unproven accusations taken in, accuser stakes): never reported on.</summary>
     public double EvidenceIndirect { get; set; }
     public DateTime EvidenceUpdated { get; set; } = DateTime.MinValue;
+    // Opinion agreement (social group): how often this node's reports were within the line of the other voters'
+    // median (or backed by our own evidence) vs past it, decayed from AgreementUpdated. Not evidence about its behaviour.
+    public double AgreementFor { get; set; }
+    public double AgreementAgainst { get; set; }
+    public DateTime AgreementUpdated { get; set; } = DateTime.MinValue;
     /// <summary>Other nodes' own evidence about this node, by reporter (one step only: reporters pass only their own).</summary>
     public Dictionary<string, TrustReport> Reports { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }

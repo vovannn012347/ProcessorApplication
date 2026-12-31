@@ -168,7 +168,17 @@ public sealed class ConsensusObservationLedger
 
     /// <summary>A slander finding: Excess = how far past the line the lie(s) went, summed; NewlyFlagged = the source just
     /// crossed the pattern line (its reports should be dropped), otherwise one more lie by an already flagged source.</summary>
-    public readonly record struct SlanderFinding(string Source, int Subjects, double Value, double Median, double Excess, bool NewlyFlagged);
+    public readonly record struct SlanderFinding(string Source, int Subjects, double Value, double Median, double Excess, bool NewlyFlagged, bool SourceVotes);
+
+    // each (source, node) comparison is judged once per session: agreed or not -> the source's opinion agreement
+    private readonly HashSet<string> _judged = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(string Source, bool Agreed)> _newJudgements = new();
+
+    /// <summary>Comparisons judged since the last call (source, agreed), for the opinion agreement of each source.</summary>
+    public List<(string Source, bool Agreed)> DrainJudgements()
+    {
+        lock (_lock) { var l = _newJudgements.ToList(); _newJudgements.Clear(); return l; }
+    }
 
     public bool IsFlagged(string source) { lock (_lock) return _flagged.Contains(source); }
 
@@ -209,16 +219,17 @@ public sealed class ConsensusObservationLedger
                 if (!_compared.TryGetValue(src, out var compared)) _compared[src] = compared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 compared.Add(nodeId);
                 double dev = Math.Abs(entry.Trust - median);
-                if (dev <= line) continue;
-                if (haveOwn && Math.Abs(entry.Trust - own) <= line) continue;   // we saw the same: not a lie
+                bool agreed = dev <= line || (haveOwn && Math.Abs(entry.Trust - own) <= line);   // we saw the same: not a lie
+                if (_judged.Add(src + "|" + nodeId)) _newJudgements.Add((src, agreed));
+                if (agreed) continue;
                 if (!_outliers.TryGetValue(src, out var subjects)) _outliers[src] = subjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!subjects.Add(nodeId)) continue;
                 double excess = dev - line;
-                if (_flagged.Contains(src)) { result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, excess, false)); continue; }
+                if (_flagged.Contains(src)) { result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, excess, false, entry.Votes)); continue; }
                 _pendingExcess[src] = (_pendingExcess.TryGetValue(src, out var p) ? p : 0) + excess;
                 if (subjects.Count >= 3 && subjects.Count >= 0.3 * compared.Count && _flagged.Add(src))
                 {
-                    result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, _pendingExcess[src], true));
+                    result.Add(new SlanderFinding(src, subjects.Count, entry.Trust, median, _pendingExcess[src], true, entry.Votes));
                     _pendingExcess.Remove(src);
                 }
             }

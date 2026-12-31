@@ -341,17 +341,19 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                          : new List<ConsensusObservationLedger.SlanderFinding>())
             {
                 string src = f.Source; int subjects = f.Subjects;
-                double weight = f.Excess / Math.Max(1, rcfg.SlanderExcessScale);
+                // Every slanderer is separated (agreement, report drop); only one whose word counts (may vote) and so
+                // could have moved ratings also gets evidence against. A newcomer's divergent opinions harmed nobody.
+                double weight = f.SourceVotes ? f.Excess / Math.Max(1, rcfg.SlanderExcessScale) : 0;
                 if (f.NewlyFlagged)
                 {
                     int dropped = _ratingService.DropReportsFrom(src, "source caught slandering");
-                    _logger.LogWarning("[Consensus Engine] {Source} reports trust scores far from the other voters' median on {Subjects} nodes (e.g. {NodeId}: {Value} vs median {Median}). Penalty {Weight:F2} evidence against; its reports on {Dropped} node(s) dropped, the rest of this session ignored.",
-                        src, subjects, nodeId, f.Value, f.Median, weight, dropped);
+                    _logger.LogWarning("[Consensus Engine] {Source} reports trust scores far from the other voters' median on {Subjects} nodes (e.g. {NodeId}: {Value} vs median {Median}). Penalty {Weight:F2} evidence against{NoVote}; its reports on {Dropped} node(s) dropped, the rest of this session ignored; agreement now {Agreement:F2}.",
+                        src, subjects, nodeId, f.Value, f.Median, weight, f.SourceVotes ? "" : " (no vote right: separated only)", dropped, _ratingService.GetAgreement(src));
                 }
                 else
                     _logger.LogInformation("[Consensus Engine] {Source} (flagged slanderer) lied again on {NodeId}: {Value} vs median {Median}. Penalty {Weight:F2}.",
                         src, nodeId, f.Value, f.Median, weight);
-                if (weight < 0.01) continue;
+                if (weight < 0.01) continue;   // non-voter: separated only (its reports are dropped above)
                 _ratingService.Record(src, TrustEvent.Slander, $"trust reports far from the other voters' median on {subjects} nodes", weight);
                 if (!f.NewlyFlagged) continue;
                 var srcNode = await GetWeightedNodeFromStagingHierarchyAsync(operation, src);
@@ -368,6 +370,10 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                     PenalizedNodeIds = new List<string> { src },
                 }, _logger);
             }
+
+            // Each judged comparison moves the source's opinion agreement (its social group), not its rating
+            foreach (var (judgedSource, agreed) in operation.Observations.DrainJudgements())
+                _ratingService.RecordAgreement(judgedSource, agreed);
 
             // 2b. A node we did not know is taken in; one source alone leaves it doubtful (the fusion below firms
             // it up per independent source). Penalties only come from records that contradict each other.

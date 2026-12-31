@@ -344,6 +344,10 @@ def prepare(args):
         if stun:
             # nodes on different networks (NAT test): ICE needs STUN to find the public (srflx) address
             p2p_override["P2PSettings"]["StunServers"] = stun
+        # Swarm monitor: the preset sends reports by HTTP to localhost:6101 when the mesh can't carry them - right on one
+        # PC (swarm-001 is there), wrong on a machine without the collector: there it only knocks on a closed port.
+        if "swarm-001" not in names:
+            p2p_override.setdefault("Plugins", {}).setdefault("SwarmMonitor", {}).update({"HttpFallback": False, "CollectorEndpoint": ""})
         if getattr(args, "hold_history", False):
             # the time setter creates the run held; it starts on "history-start" (or the History clock page button)
             p2p_override.setdefault("Plugins", {}).setdefault("HistoryFaker", {})["WaitForStart"] = True

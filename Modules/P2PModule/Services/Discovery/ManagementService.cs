@@ -291,6 +291,7 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     /// channel walk runs are left alone.</summary>
     public async Task<int> TrimExtraLinksAsync()
     {
+        await EnsureBridgeAsync();   // every 30 s, sessions or not: a site must not stay cut off
         var now = DateTime.UtcNow;
         if (_sessions.IsBusy() || _channelSync.GetActiveWalkChannelIds().Count > 0) { _lastBusyUtc = now; return 0; }
         if (now - _lastBusyUtc < ExtraLinkQuietPeriod) return 0;
@@ -528,6 +529,36 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         }
 
         return string.Empty;
+    }
+
+    private DateTime _lastBridgeAttemptUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// A node with no link to any publicly reachable node, but knowing one, dials one (a bridge out of its own network).
+    /// The outbound slots fill up with the nodes nearest by - inside one's own network they always answer first - so
+    /// without this a site never dialled out again once its first outside links were gone. Kept by the trim (Bridge).
+    /// </summary>
+    private async Task EnsureBridgeAsync()
+    {
+        if (DateTime.UtcNow - _lastBridgeAttemptUtc < TimeSpan.FromSeconds(60)) return;
+        if (IsPubliclyReachable(_identity.NodeId)) return;   // we are a bridge ourselves
+        var active = _connectionManager.GetActiveConnections()
+            .Where(c => c?.NodeId != null && c.PeerConnection?.connectionState == SIPSorcery.Net.RTCPeerConnectionState.connected).ToList();
+        if (active.Any(c => IsPubliclyReachable(c.NodeId))) return;
+        var candidates = _peerTracker.GetAvailableNodes(PeerTracker.DefaultNodeComparer)
+            .Where(n => n.Identity?.NodeId != null && n.Identity.NodeId != _identity.NodeId && n.Identity.SignalingEndpoints?.Count > 0 &&
+                        IsPubliclyReachable(n.Identity.NodeId) && _ratingService.IsConnectivityValid(n.Identity.NodeId))
+            .OrderByDescending(n => _ratingService.GetPreference(n.Identity.NodeId)).Take(3).ToList();
+        if (candidates.Count == 0) return;
+        _lastBridgeAttemptUtc = DateTime.UtcNow;
+        foreach (var c in candidates)
+        {
+            var conn = await _connectionManager.ConnectPeerAsync(c.Identity.NodeId, c.Identity.SignalingEndpoints.ToArray(), OutboundConnectionType);
+            if (conn == null) continue;
+            _logger.LogInformation("[P2P Mesh Management] Bridge out of the local network: linked to publicly reachable {NodeId}.", c.Identity.NodeId);
+            return;
+        }
+        _logger.LogInformation("[P2P Mesh Management] No publicly reachable node answered ({Count} tried); retrying in a minute.", candidates.Count);
     }
 
     /// <summary>Whether a node advertises a signalling endpoint outside localhost and private address ranges.</summary>

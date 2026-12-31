@@ -162,8 +162,11 @@ CLOUDFLARED_CANDIDATES = [
 ]
 
 
-def load_worker_settings(path_arg):
-    """ServiceUrl + JoinKey of the Cloudflare Worker tunnel, from --worker-settings or the test nodes' settings files."""
+def load_worker_settings(path_arg, url_arg=""):
+    """ServiceUrl (+ JoinKey, only if the Worker has JOIN_KEY set) of the Cloudflare Worker tunnel: from --worker-url,
+    --worker-settings or the test nodes' settings files."""
+    if url_arg:
+        return {"ServiceUrl": url_arg.strip(), "JoinKey": ""}, "--worker-url"
     paths = [Path(path_arg)] if path_arg else [ROOT / c for c in WORKER_SETTINGS_CANDIDATES]
     for p in paths:
         try:
@@ -171,8 +174,8 @@ def load_worker_settings(path_arg):
         except (OSError, ValueError):
             continue
         w = data.get("CloudflareWorkerSettings") or {}
-        if w.get("ServiceUrl") and w.get("JoinKey"):
-            return {"ServiceUrl": w["ServiceUrl"], "JoinKey": w["JoinKey"]}, p
+        if w.get("ServiceUrl"):
+            return {"ServiceUrl": w["ServiceUrl"], "JoinKey": w.get("JoinKey") or ""}, p
     return None, None
 
 
@@ -300,9 +303,9 @@ def prepare(args):
     public_count = max(0, min(getattr(args, "public", 0) or 0, count))
     worker = None
     if public_count:
-        worker, source = load_worker_settings(getattr(args, "worker_settings", ""))
+        worker, source = load_worker_settings(getattr(args, "worker_settings", ""), getattr(args, "worker_url", ""))
         if not worker:
-            sys.exit("--public needs the Cloudflare Worker settings (ServiceUrl + JoinKey): pass --worker-settings <json file> "
+            sys.exit("--public needs the Cloudflare Worker's URL: pass --worker-url <https://….workers.dev>, or --worker-settings <json file> "
                      "(a Providerless settings file with a CloudflareWorkerSettings section), or fill them in "
                      + WORKER_SETTINGS_CANDIDATES[0])
         print(f"Public tunnels for the first {public_count} node(s); Worker settings from {source}")
@@ -1393,6 +1396,8 @@ def main():
         p.add_argument("--clinic-ids", action="store_true", help="also use each name as the node's Clinic ID")
         p.add_argument("--public", type=int, default=0,
                        help="give the first N nodes their own public Cloudflare Worker tunnel (<name>.<zone>); default 0")
+        p.add_argument("--worker-url", default="",
+                       help="the Cloudflare Worker provisioning URL for --public (no join key needed unless the Worker has JOIN_KEY set)")
         p.add_argument("--worker-settings", default="",
                        help="json with CloudflareWorkerSettings (ServiceUrl, JoinKey); default: the test nodes' Providerless settings")
         p.add_argument("--random-seed", type=int, default=0, help="same seed choice every run (0 = random)")

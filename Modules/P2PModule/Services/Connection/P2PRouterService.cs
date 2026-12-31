@@ -308,6 +308,17 @@ public class P2PRouterService : IP2PRouterService, IDisposable
     {
         if (frame.CommandType == "RelaySignal")
         {
+            // Relayed (it came through another node): the origin's signature must hold and the message be fresh and new
+            if (!string.Equals(senderNodeId, frame.SenderNodeId, StringComparison.OrdinalIgnoreCase))
+            {
+                var check = RelayAuth.Verify(frame, _peerTracker.GetPeer(frame.SenderNodeId)?.Identity?.PublicVerifyKey);
+                if (check is RelayAuth.Check.Bad or RelayAuth.Check.Replay or RelayAuth.Check.Stale)
+                {
+                    _logger.LogWarning("[P2P Transport] Dropped a relayed signal claiming to be from {Origin} (via {Relay}): {Check}.",
+                        frame.SenderNodeId, senderNodeId, check);
+                    return;
+                }
+            }
             _connectionManager.HandleRelaySignaling(senderNodeId, frame);
             return;
         }

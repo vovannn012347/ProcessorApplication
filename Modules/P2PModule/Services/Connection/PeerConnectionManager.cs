@@ -1530,6 +1530,8 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                 SerializedPayload = JsonSerializer.Serialize(payload),
                 Ttl = 8,
             };
+            try { var dk = _identityService.GetDayKeys(); RelayAuth.Sign(envelope, dk.PublicVerifyKey, dk.PrivateSignatureKey); }
+            catch (Exception ex) { _logger.LogDebug(ex, "[P2P Transport] Could not sign a relayed signal."); }
 
             foreach(var relayId in relayNodeIds)
             {
@@ -1823,6 +1825,8 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                 SerializedPayload = JsonSerializer.Serialize(payload),
                 Ttl = 8,
             };
+            try { var dk = _identityService.GetDayKeys(); RelayAuth.Sign(envelope, dk.PublicVerifyKey, dk.PrivateSignatureKey); }
+            catch (Exception ex) { _logger.LogDebug(ex, "[P2P Transport] Could not sign a relayed signal."); }
 
             SendMessageRaw(nodeFrom, JsonSerializer.Serialize(envelope), "p2p-control-channel");
 

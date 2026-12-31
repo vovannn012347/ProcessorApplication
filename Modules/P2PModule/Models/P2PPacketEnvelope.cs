@@ -22,6 +22,11 @@ public class P2PPacketEnvelope
     public string[]? TargetNodeIds { get; set; } = null;
     // Loop mitigation parameters
     public int Ttl { get; set; } = 8;
+
+    /// <summary>Origin authentication of relayed packets (RelaySignal): the origin's day verify key and its signature
+    /// over id, sender, target, command, time and the payload hash. Relays cannot change who sent it or what it says.</summary>
+    public byte[]? OriginVerifyKey { get; set; }
+    public byte[]? OriginSignature { get; set; }
     //progressive
     public double ProgressPercent { get; set; }
     public bool IsCompleted { get; set; }

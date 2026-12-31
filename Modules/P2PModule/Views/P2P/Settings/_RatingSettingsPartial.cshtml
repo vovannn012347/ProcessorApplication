@@ -14,6 +14,18 @@
         <input type="number" id="Rating_TrapdoorWeight" name="Rating.TrapdoorWeight" value="@Model.Rating.TrapdoorWeight" step="1" />
     </div>
     <div class="f">
+        <div><label for="Rating_BadDeltaWeight">Bad delta weight</label> <span class="tip" tabindex="0" data-tip="Evidence against for serving a delta whose signature fails against a key we know."></span></div>
+        <input type="number" id="Rating_BadDeltaWeight" name="Rating.BadDeltaWeight" value="@Model.Rating.BadDeltaWeight" step="0.5" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_ChallengeFailedWeight">Failed challenge weight</label> <span class="tip" tabindex="0" data-tip="Evidence against for a failed double-blind challenge."></span></div>
+        <input type="number" id="Rating_ChallengeFailedWeight" name="Rating.ChallengeFailedWeight" value="@Model.Rating.ChallengeFailedWeight" step="0.5" />
+    </div>
+    <div class="f">
+        <div><label for="Rating_WithholdWeight">Withholding weight</label> <span class="tip" tabindex="0" data-tip="Evidence against for accepting a merge and sending no records (from the second time)."></span></div>
+        <input type="number" id="Rating_WithholdWeight" name="Rating.WithholdWeight" value="@Model.Rating.WithholdWeight" step="0.5" />
+    </div>
+    <div class="f">
         <div><label for="Rating_UnprovenAccusationWeight">Unproven accusation weight</label> <span class="tip" tabindex="0" data-tip="Evidence against a node per accusation we cannot check, times our belief in the accuser."></span></div>
         <input type="number" id="Rating_UnprovenAccusationWeight" name="Rating.UnprovenAccusationWeight" value="@Model.Rating.UnprovenAccusationWeight" step="0.1" />
     </div>
@@ -38,7 +50,7 @@
         <input type="number" id="Rating_ReportMaxAgeDays" name="Rating.ReportMaxAgeDays" value="@Model.Rating.ReportMaxAgeDays" step="1" />
     </div>
     <div class="f">
-        <div><label for="Rating_PositiveEvidenceCooldownMinutes">Handshake cooldown, min</label> <span class="tip" tabindex="0" data-tip="A passed handshake counts as evidence at most once per peer within this time."></span></div>
+        <div><label for="Rating_PositiveEvidenceCooldownMinutes">Handshake cooldown, min</label> <span class="tip" tabindex="0" data-tip="A passed handshake counts as evidence at most once per peer within this time (default 1440 = once a day)."></span></div>
         <input type="number" id="Rating_PositiveEvidenceCooldownMinutes" name="Rating.PositiveEvidenceCooldownMinutes" value="@Model.Rating.PositiveEvidenceCooldownMinutes" step="1" />
     </div>
     <div class="f">

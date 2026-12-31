@@ -183,6 +183,28 @@ public sealed class ConsensusObservationLedger
     public bool IsFlagged(string source) { lock (_lock) return _flagged.Contains(source); }
 
     /// <summary>
+    /// Whether one report should not be taken in: it is about a node we know first-hand, and it is past the line from
+    /// BOTH our own rating of that node and the median of the other voters (targeted slander of one node, which the
+    /// 3-node pattern never flags). Only this report is left out; the source is not flagged for it.
+    /// Call after ObserveTrust for the same report.
+    /// </summary>
+    public bool ContradictsOwnAndMedian(string nodeId, string source, double threshold)
+    {
+        lock (_lock)
+        {
+            if (!_own.TryGetValue(nodeId, out var own)) return false;
+            if (!_trust.TryGetValue(nodeId, out var bySource) || !bySource.TryGetValue(source, out var entry)) return false;
+            var others = bySource.Where(kv => kv.Value.Votes && !kv.Key.Equals(source, StringComparison.OrdinalIgnoreCase))
+                                 .Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
+            if (others.Count < 2) return false;
+            double median = Median(others);
+            double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
+            double line = Math.Max(threshold, 3 * mad);
+            return Math.Abs(entry.Trust - median) > line && Math.Abs(entry.Trust - own) > line;
+        }
+    }
+
+    /// <summary>
     /// Records a source's trust score for a node. A report is a lie on that node when:
     /// - at least two OTHER sources that may vote reported it (non-voters' reports count for nothing, so they don't set
     ///   the median either), and the report is further than max(threshold, 3 x their MAD) from their median;

@@ -15,9 +15,9 @@ namespace P2PModule.Services.Rating;
 /// <summary>What happened with a node, as evidence about it.</summary>
 public enum TrustEvent
 {
-    /// <summary>Handshake / double-blind challenge passed: r += 1 (at most once per peer per cooldown).</summary>
+    /// <summary>Handshake / double-blind challenge passed: r += 1 (at most once per peer per cooldown, default one history day).</summary>
     Handshake,
-    /// <summary>Double-blind challenge failed: s += 1.</summary>
+    /// <summary>Double-blind challenge failed: s += ChallengeFailedWeight (3).</summary>
     ChallengeFailed,
     /// <summary>Protocol misbehaviour attributable to the sender (replay, unproven key change, malformed or withheld data): s += 1.</summary>
     Misbehaviour,
@@ -25,6 +25,10 @@ public enum TrustEvent
     Slander,
     /// <summary>Cryptographic proof checked by this node itself (forgery, equivocation, relayed signed request): s_trap += K.</summary>
     Trapdoor,
+    /// <summary>Served a delta whose signature fails against a key we know: s += BadDeltaWeight (5).</summary>
+    BadDelta,
+    /// <summary>Accepted a merge and sent no records, again: s += WithholdWeight (2).</summary>
+    Withheld,
 }
 
 /// <summary>Subjective-logic opinion about a node: b + d + u = 1.</summary>
@@ -77,6 +81,9 @@ public interface IRatingService
     /// <summary>Removes every report a node gave us (a source caught slandering): the damage to its victims goes at once.
     /// Returns how many subjects had a report from it.</summary>
     int DropReportsFrom(string reporterId, string reason);
+
+    /// <summary>Removes one reporter's report on one subject (a report that contradicts what we saw ourselves).</summary>
+    void DropReport(string reporterId, string subjectId, string reason);
 
     /// <summary>Our opinion: own evidence plus (optionally) other nodes' discounted reports.</summary>
     TrustOpinion GetOpinion(string nodeId, bool includeReports = true);
@@ -205,6 +212,9 @@ public class RatingService : IRatingService
         {
             case TrustEvent.Handshake: dFor = Math.Min(1.0, weight); break;
             case TrustEvent.Trapdoor: dTrap = Math.Max(0, cfg.TrapdoorWeight) * weight; break;
+            case TrustEvent.ChallengeFailed: dAgainst = Math.Max(0, cfg.ChallengeFailedWeight) * weight; break;
+            case TrustEvent.BadDelta: dAgainst = Math.Max(0, cfg.BadDeltaWeight) * weight; break;
+            case TrustEvent.Withheld: dAgainst = Math.Max(0, cfg.WithholdWeight) * weight; break;
             default: dAgainst = weight; break;
         }
 
@@ -763,6 +773,20 @@ public class RatingService : IRatingService
         var (a, d) = DecayedAgreement(st, now, cfg);
         double p = Math.Max(0.01, cfg.AgreementPrior);
         return (a + p) / (a + d + p);
+    }
+
+    public void DropReport(string reporterId, string subjectId, string reason)
+    {
+        if (string.IsNullOrEmpty(reporterId) || string.IsNullOrEmpty(subjectId)) return;
+        double before = 0, after = 0; bool had = false;
+        _peerTracker.UpdateEvidence(subjectId, st =>
+        {
+            before = OpinionLocked(subjectId, st, true).Rating;
+            had = st.Reports.Remove(reporterId);
+            after = OpinionLocked(subjectId, st, true).Rating;
+            return after;
+        });
+        if (had && Math.Abs(after - before) > 0.05) Log(subjectId, "ReportDropped", reason, reporterId, 0, 0, before, after);
     }
 
     public int DropReportsFrom(string reporterId, string reason)

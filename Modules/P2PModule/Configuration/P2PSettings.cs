@@ -108,6 +108,13 @@ public class RatingSettings
     public double UnprovenAccusationWeight { get; set; } = 5;
     /// <summary>w_stake: evidence against the accuser per unproven accusation, times (0.5 + 0.5 u_accuser).</summary>
     public double AccuserStake { get; set; } = 1;
+    // Evidence against per kind of problem (being online earns +1 per peer per day, so one problem must outweigh days)
+    /// <summary>Double-blind challenge failed.</summary>
+    public double ChallengeFailedWeight { get; set; } = 3;
+    /// <summary>Served a delta whose signature fails against a key we know.</summary>
+    public double BadDeltaWeight { get; set; } = 5;
+    /// <summary>Accepted a merge and sent no records (from the second time).</summary>
+    public double WithholdWeight { get; set; } = 2;
     /// <summary>
     /// Slander line: a source's reported rating counts as a lie on a node when it is further than
     /// max(SlanderThreshold, 3 x MAD) from the median of the other voters' reports on that node (rating scale -100..100).
@@ -129,7 +136,7 @@ public class RatingSettings
     /// <summary>Other nodes' reports older than this are ignored.</summary>
     public double ReportMaxAgeDays { get; set; } = 30;
     /// <summary>A passed handshake counts as evidence at most once per peer within this many minutes.</summary>
-    public double PositiveEvidenceCooldownMinutes { get; set; } = 60;
+    public double PositiveEvidenceCooldownMinutes { get; set; } = 1440;
     /// <summary>
     /// Below this rating (-100..100) a node is on probation: no weight in consensus, links to it are closed, and to
     /// connect to us again it has to invest time - nobody is refused outright (only an admin blacklist does that).

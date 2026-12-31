@@ -371,6 +371,15 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                 }, _logger);
             }
 
+            // One report on a node we know first-hand that contradicts both our view and the other voters: not taken in
+            if (hasReport && ownRating.HasValue && !operation.Observations.IsFlagged(remoteNodeId) &&
+                operation.Observations.ContradictsOwnAndMedian(nodeId, remoteNodeId, Math.Max(1, rcfg.SlanderThreshold)))
+            {
+                _ratingService.DropReport(remoteNodeId, nodeId, "contradicts our own evidence and the other voters");
+                _logger.LogInformation("[Consensus Engine] Report of {Source} on {NodeId} ({Value:F0}) contradicts our own rating ({Own:F0}) and the other voters; not taken in.",
+                    remoteNodeId, nodeId, reportedRating, ownRating.Value);
+            }
+
             // Each judged comparison moves the source's opinion agreement (its social group), not its rating
             foreach (var (judgedSource, agreed) in operation.Observations.DrainJudgements())
                 _ratingService.RecordAgreement(judgedSource, agreed);

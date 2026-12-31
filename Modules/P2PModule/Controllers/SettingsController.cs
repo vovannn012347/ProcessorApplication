@@ -365,6 +365,9 @@ public class SettingsController : Controller
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UncertaintyWeight)}", model.UncertaintyWeight);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveEvidenceLogScale)}", model.PositiveEvidenceLogScale);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.TrapdoorWeight)}", model.TrapdoorWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.BadDeltaWeight)}", model.BadDeltaWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.ChallengeFailedWeight)}", model.ChallengeFailedWeight);
+        await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.WithholdWeight)}", model.WithholdWeight);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.UnprovenAccusationWeight)}", model.UnprovenAccusationWeight);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.AccuserStake)}", model.AccuserStake);
         await _settingsService.SetAsync(ModuleId, $"{nameof(RatingSettings)}:{nameof(model.PositiveDecayPerDay)}", model.PositiveDecayPerDay);

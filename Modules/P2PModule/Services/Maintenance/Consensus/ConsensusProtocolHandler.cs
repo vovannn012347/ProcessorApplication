@@ -1301,7 +1301,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
                     {
                         // Only a signature that fails against a key we DO know is evidence of tampering
                         _logger.LogWarning("[Anti-Tamper Guard] Downloaded delta {DeltaId} from {Sender} failed signature validation. Counted against the sender.", assignedDeltaId, senderNodeId);
-                        _ratingService.Record(senderNodeId, TrustEvent.Misbehaviour, $"served delta {assignedDeltaId} whose signature fails");
+                        _ratingService.Record(senderNodeId, TrustEvent.BadDelta, $"served delta {assignedDeltaId} whose signature fails");
                     }
                     // Failed: skipped, logged by the session manager, no penalty. Unknown signers no longer block a
                     // delta: it is registered and its nodes stay doubtful until another source confirms them.
@@ -1762,7 +1762,7 @@ public class ConsensusProtocolHandler : IConsensusProtocolHandler, IHostedServic
         int strikes = _withholdStrikes.AddOrUpdate(targetNodeId, 1, (_, n) => n + 1);
         if (strikes < 2) return;
         _logger.LogWarning("[Anti-Tamper Guard] {TargetNodeId} accepted a merge and sent no records ({Strikes} times). Penalizing; evidence kept.", targetNodeId, strikes);
-        _ratingService.Record(targetNodeId, TrustEvent.Misbehaviour, $"accepted a merge and sent no records ({strikes} times)");
+        _ratingService.Record(targetNodeId, TrustEvent.Withheld, $"accepted a merge and sent no records ({strikes} times)");
         if (session.StagingOperation != null)
             ConsensusEvidenceStore.Write(session.StagingOperation.EvidenceDir, new ConsensusEvidence
             {

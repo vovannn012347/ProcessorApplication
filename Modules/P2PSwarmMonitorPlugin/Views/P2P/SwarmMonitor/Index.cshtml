@@ -14,9 +14,8 @@
     </div>
 
     <h3 class="sm-h">Node graph <span class="aux">(viewer 0.1)</span></h3>
-    <p class="aux">Lines are direct links; each half is coloured by the rating its end gives the other (green above 0, grey near 0,
-        red below; fainter = higher u), and its length follows the average rating (short when trusted, up to 10× when distrusted).
-        The dot (knot) at each end of a line is that end's rating; its badge shows the rating (centre) and
+    <p class="aux">Lines are direct links; the half at a node is coloured by how the other end rates that node (green above 0, grey near 0, red below; fainter = higher u), so the colours around a node show how others regard it.
+        The dot (knot) at each end of a line is that node's own rating of the other end; its badge shows the rating (centre) and
         b / d / u (green / orange / teal dots, b + d + u = 1): hover it to see the badge, click it to keep the badge shown.
         Hover near a node to see the nodes it rates without a link (ghost lines); click a ghost line to keep it shown (click again to drop it).
         Click into the graph to use it: wheel magnifies (sizes and distances), Ctrl+wheel spreads the layout (distances only),
@@ -412,13 +411,14 @@
             ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             const ghosts = visibleGhosts();
             if (knotKey && hoverKnot !== knotKey && performance.now() > knotUntil) knotKey = null;
-            // direct links: each half coloured by its end's rating
+            // direct links: the half at a node shows how the OTHER end rates that node (so around a node you see how the
+            // others regard it); the knot at a node's end still shows that node's own rating of the other
             for (const [ia, ib] of direct) {
                 const a = nodes.get(ia), b = nodes.get(ib); if (!a || !b) continue;
                 const [ax, ay] = toScreen(a.x, a.y), [bx, by] = toScreen(b.x, b.y), mx = (ax + bx) / 2, my = (ay + by) / 2;
                 const hot = hoverEdge && !hoverEdge.ghost && ((hoverEdge.a === ia && hoverEdge.b === ib) || (hoverEdge.a === ib && hoverEdge.b === ia));
-                line(ax, ay, mx, my, colorFor(op(ia, ib), 1), px(hot ? 4 : 2.5));
-                line(mx, my, bx, by, colorFor(op(ib, ia), 1), px(hot ? 4 : 2.5));
+                line(ax, ay, mx, my, colorFor(op(ib, ia), 1), px(hot ? 4 : 2.5));
+                line(mx, my, bx, by, colorFor(op(ia, ib), 1), px(hot ? 4 : 2.5));
             }
             // ghost relations: drawn only
             for (const e of ghosts) {

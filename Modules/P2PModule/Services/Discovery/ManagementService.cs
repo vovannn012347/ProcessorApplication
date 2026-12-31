@@ -297,6 +297,16 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
 
         var cared = GetCaredForNodeIds();
         var hold = new HashSet<string>(_evil?.TargetsToHold() ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        // Bridge: keep one link to a publicly reachable node (one advertising a public address). The slots are the
+        // oldest links, and links inside one's own network always come up first - without this a site's nodes trimmed
+        // every link to the outside world and the mesh split into islands.
+        if (!cared.Any(IsPubliclyReachable))
+        {
+            var bridge = _connectionManager.GetActiveConnections()
+                .Where(c => c?.NodeId != null && c.ConnectionTypes.Contains(OutboundConnectionType) && IsPubliclyReachable(c.NodeId))
+                .OrderBy(c => c.ConnectedAt).Select(c => c.NodeId).FirstOrDefault();
+            if (bridge != null) hold.Add(bridge);
+        }
         var extra = _connectionManager.GetActiveConnections()
             .Where(c => c?.NodeId != null && !hold.Contains(c.NodeId) &&
                         c.ConnectionTypes.Contains(OutboundConnectionType) &&
@@ -518,6 +528,33 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         }
 
         return string.Empty;
+    }
+
+    /// <summary>Whether a node advertises a signalling endpoint outside localhost and private address ranges.</summary>
+    private bool IsPubliclyReachable(string nodeId)
+    {
+        var eps = _peerTracker.GetPeer(nodeId)?.Identity?.SignalingEndpoints;
+        if (eps == null) return false;
+        foreach (var ep in eps)
+        {
+            string host = ep;
+            int s = host.IndexOf("://", StringComparison.Ordinal); if (s >= 0) host = host[(s + 3)..];
+            host = host.Split('/')[0];
+            if (host.StartsWith("[")) host = host.Trim('[').Split(']')[0];
+            else if (host.Count(ch => ch == ':') == 1) host = host.Split(':')[0];
+            if (host.Length == 0 || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) continue;
+            if (System.Net.IPAddress.TryParse(host, out var ip))
+            {
+                if (System.Net.IPAddress.IsLoopback(ip)) continue;
+                var b = ip.GetAddressBytes();
+                bool priv = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                    ? b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || (b[0] == 169 && b[1] == 254)
+                    : ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (b[0] & 0xfe) == 0xfc;
+                if (priv) continue;
+            }
+            return true;   // a DNS name or a public address
+        }
+        return false;
     }
 
     private string? _randomSlotNodeId;

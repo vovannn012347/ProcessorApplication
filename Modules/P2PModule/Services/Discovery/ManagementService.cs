@@ -541,15 +541,21 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
     private async Task EnsureBridgeAsync()
     {
         if (DateTime.UtcNow - _lastBridgeAttemptUtc < TimeSpan.FromSeconds(60)) return;
-        if (IsPubliclyReachable(_identity.NodeId)) return;   // we are a bridge ourselves
+        if (IsPubliclyReachable(_identity.NodeId)) { BridgeNote("we are publicly reachable ourselves"); return; }
         var active = _connectionManager.GetActiveConnections()
             .Where(c => c?.NodeId != null && c.PeerConnection?.connectionState == SIPSorcery.Net.RTCPeerConnectionState.connected).ToList();
-        if (active.Any(c => IsPubliclyReachable(c.NodeId))) return;
-        var candidates = _peerTracker.GetAvailableNodes(PeerTracker.DefaultNodeComparer)
-            .Where(n => n.Identity?.NodeId != null && n.Identity.NodeId != _identity.NodeId && n.Identity.SignalingEndpoints?.Count > 0 &&
-                        IsPubliclyReachable(n.Identity.NodeId) && _ratingService.IsConnectivityValid(n.Identity.NodeId))
+        var have = active.FirstOrDefault(c => IsPubliclyReachable(c.NodeId));
+        if (have != null)
+        {
+            BridgeNote($"linked to {have.NodeId} (types {string.Join("+", have.ConnectionTypes)}, last activity {(int)(DateTime.UtcNow - have.LastActivity).TotalSeconds} s ago)");
+            return;
+        }
+        var known = _peerTracker.GetAvailableNodes(PeerTracker.DefaultNodeComparer)
+            .Where(n => n.Identity?.NodeId != null && n.Identity.NodeId != _identity.NodeId && IsPubliclyReachable(n.Identity.NodeId)).ToList();
+        var candidates = known
+            .Where(n => n.Identity.SignalingEndpoints?.Count > 0 && _ratingService.IsConnectivityValid(n.Identity.NodeId))
             .OrderByDescending(n => _ratingService.GetPreference(n.Identity.NodeId)).Take(3).ToList();
-        if (candidates.Count == 0) return;
+        if (candidates.Count == 0) { BridgeNote($"no bridge: {known.Count} publicly reachable node(s) known, none allowed to connect"); return; }
         _lastBridgeAttemptUtc = DateTime.UtcNow;
         foreach (var c in candidates)
         {
@@ -559,6 +565,16 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
             return;
         }
         _logger.LogInformation("[P2P Mesh Management] No publicly reachable node answered ({Count} tried); retrying in a minute.", candidates.Count);
+    }
+
+    private string? _lastBridgeNote;
+    private DateTime _lastBridgeNoteUtc = DateTime.MinValue;
+    /// <summary>Logs the bridge check's state when it changes, or every 5 minutes (diagnosis of split meshes).</summary>
+    private void BridgeNote(string note)
+    {
+        if (note == _lastBridgeNote && DateTime.UtcNow - _lastBridgeNoteUtc < TimeSpan.FromMinutes(5)) return;
+        _lastBridgeNote = note; _lastBridgeNoteUtc = DateTime.UtcNow;
+        _logger.LogInformation("[P2P Mesh Management] Bridge check: {Note}.", note);
     }
 
     /// <summary>Whether a node advertises a signalling endpoint outside localhost and private address ranges.</summary>

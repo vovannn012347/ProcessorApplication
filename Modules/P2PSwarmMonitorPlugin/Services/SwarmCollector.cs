@@ -207,7 +207,10 @@ public class SwarmCollector : BackgroundService
             {
                 GatheredUtc = now, Monitor = _identity.NodeId, Mode = "collector", Collector = Collector,
                 PushIntervalSeconds = _settings.CurrentValue.PushIntervalSeconds,
-                Nodes = reports.OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
+                // one row per node: a node can be answered both over the mesh and over http - keep the best answer
+                Nodes = reports.GroupBy(r => r.NodeId, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.OrderBy(r => r.Via switch { "self" => 0, "mesh" => 1, "http" => 2, _ => 3 }).First())
+                    .OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
             };
         }
         var snap = await GatherAsync(fresh: ask);
@@ -239,7 +242,10 @@ public class SwarmCollector : BackgroundService
             var snap = new SwarmSnapshot
             {
                 GatheredUtc = DateTime.UtcNow, Monitor = self, Mode = "pull",
-                Nodes = reports.OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
+                // one row per node: a node can be answered both over the mesh and over http - keep the best answer
+                Nodes = reports.GroupBy(r => r.NodeId, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.OrderBy(r => r.Via switch { "self" => 0, "mesh" => 1, "http" => 2, _ => 3 }).First())
+                    .OrderBy(r => r.NodeId, StringComparer.Ordinal).ToList(),
             };
             _last = snap;
             return snap;

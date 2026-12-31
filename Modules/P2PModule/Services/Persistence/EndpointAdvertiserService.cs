@@ -189,6 +189,24 @@ public sealed class EndpointAdvertiserService : BackgroundService, IEndpointChan
 
 internal static class EndpointText
 {
+    /// <summary>localhost, loopback, private, carrier-grade NAT or link-local address: means something only on the
+    /// node's own machine or network, not to a node elsewhere.</summary>
+    public static bool IsLocal(string? endpoint)
+    {
+        string host = Normalize(endpoint);
+        int s = host.IndexOf("://", StringComparison.Ordinal); if (s >= 0) host = host[(s + 3)..];
+        host = host.Split('/')[0];
+        if (host.StartsWith("[")) host = host.Trim('[').Split(']')[0];
+        else if (host.Count(ch => ch == ':') == 1) host = host.Split(':')[0];
+        if (host.Length == 0 || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!System.Net.IPAddress.TryParse(host, out var ip)) return false;   // a DNS name
+        if (System.Net.IPAddress.IsLoopback(ip)) return true;
+        var b = ip.GetAddressBytes();
+        return ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            ? b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || (b[0] == 169 && b[1] == 254)
+            : ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (b[0] & 0xfe) == 0xfc;
+    }
+
     /// <summary>Trims whitespace and trailing slashes. The scheme is kept if the endpoint has one.</summary>
     public static string Normalize(string? endpoint) => (endpoint ?? string.Empty).Trim().TrimEnd('/');
 

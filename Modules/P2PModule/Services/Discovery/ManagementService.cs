@@ -630,6 +630,13 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
             if (cared.Count >= slots + (tracker != null ? 1 : 0)) break;
             cared.Add(c.NodeId);
         }
+        // the bridge out of the local network is a slot too: heartbeats keep it alive (without them the idle watchdog
+        // closed it a few minutes after it was made) and the trim keeps it
+        if (!cared.Any(IsPubliclyReachable))
+        {
+            var bridge = outbound.Where(c => IsPubliclyReachable(c.NodeId)).OrderBy(c => c.ConnectedAt).FirstOrDefault();
+            if (bridge != null) cared.Add(bridge.NodeId);
+        }
         return cared;
     }
 

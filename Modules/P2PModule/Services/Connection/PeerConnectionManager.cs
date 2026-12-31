@@ -1089,8 +1089,10 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
         }
         catch (HttpRequestException ex) when (FindSocketError(ex) == System.Net.Sockets.SocketError.ConnectionRefused)
         {
-            // Nothing listens there: the node's process is not running (not a NAT/firewall timeout)
+            // Nothing listens there: the node's process is not running (not a NAT/firewall timeout) - or, for a local
+            // address, the node is on another machine/network and this address means nothing here
             _endpointRefused[endpoint] = true;
+            if (EndpointText.IsLocal(endpoint)) _localRefusedUtc[endpoint] = DateTime.UtcNow;
             return string.Empty;
         }
         catch (HttpRequestException ex)
@@ -1139,6 +1141,10 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             dialLock.Release();
         }
     }
+
+    // local addresses (localhost / private) that refused: the node is not on this machine/network (see ConnectPeerCoreAsync)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _localRefusedUtc = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan LocalRefusedTtl = TimeSpan.FromMinutes(10);
 
     private async Task<ActivePeerConnection?> ConnectPeerCoreAsync(string nodeId, string[] signalingEndpoints, string connectionType)
     {
@@ -1217,6 +1223,10 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
         var ownEndpoints = _identityService.GetEndpoints() ?? new List<string>();
         foreach (var endpoint in signalingEndpoints)
         {
+            // A local address that refused recently: the node is elsewhere, this address leads nowhere here - not
+            // dialled again for a while (the signed record keeps it; only our own dialling skips it)
+            if (_localRefusedUtc.TryGetValue(endpoint, out var refusedAt) && DateTime.UtcNow - refusedAt < LocalRefusedTtl)
+                continue;
             // Our own tunnel/LAN address listed for another node would only connect us to ourselves
             if (ownEndpoints.Any(own => EndpointText.SameAuthority(own, endpoint)))
             {
@@ -1232,7 +1242,10 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
         }
 
         var probed = signalingEndpoints.Where(e => !ownEndpoints.Any(own => EndpointText.SameAuthority(own, e))).ToList();
-        if (activeEndpoints.Count == 0 && probed.Count > 0 && probed.All(e => _endpointRefused.ContainsKey(e)))
+        // "Down" only when an address that means something from here (public / DNS) refuses: a node whose only refusing
+        // addresses are local ones (localhost, private ranges) is on another machine or network - try the relayed path
+        if (activeEndpoints.Count == 0 && probed.Count > 0 && probed.All(e => _endpointRefused.ContainsKey(e)) &&
+            probed.Any(e => !EndpointText.IsLocal(e)))
         {
             // Every address refuses the connection: the node is down. No relay attempt - there is nothing to reach.
             MarkOffline(nodeId, "its endpoints refuse connections");

@@ -20,7 +20,7 @@ namespace P2PModule.Services.Maintenance;
 /// </summary>
 public class EvilSettings
 {
-    /// <summary>slander, equivocate, forge, corrupt-delta, withhold, mitm</summary>
+    /// <summary>slander, equivocate, forge, corrupt-delta, withhold, mitm, relay-drop, relay-delay, relay-corrupt, relay-misroute</summary>
     public List<string> Attacks { get; set; } = new();
     /// <summary>Chance (0..1) that a given opportunity is used for the attack.</summary>
     public double Rate { get; set; } = 1.0;
@@ -41,6 +41,16 @@ public interface IEvilBehaviour
     List<ChainSignature> TamperChain(List<ChainSignature> chain);
     /// <summary>A signed request someone sent us (start ping, merge init): mitm replays it elsewhere.</summary>
     void OnSignedRequest(string fromNodeId, string command, string payload);
+    /// <summary>A packet we are relaying for others: a malicious relay may drop, delay, corrupt or misroute it.</summary>
+    RelayTamper OnRelayForward(string fromNodeId, Models.Network.P2PPacketEnvelope envelope);
+}
+
+/// <summary>What a malicious relay does with a packet it was asked to forward. Pass = forward unchanged.</summary>
+public enum RelayAction { Pass, Drop, Delay, Corrupt, Misroute }
+
+public readonly record struct RelayTamper(RelayAction Action, int DelayMs = 0, string? NewTarget = null)
+{
+    public static readonly RelayTamper Pass = new(RelayAction.Pass);
 }
 
 public sealed class EvilBehaviour : IEvilBehaviour
@@ -208,6 +218,38 @@ public sealed class EvilBehaviour : IEvilBehaviour
         link.Signature[link.Signature.Length / 2] ^= 0x5A;
         Log("corrupt-delta", null, $"flipped a byte of chain link {link.Order} {link.SignerNodeId}->{link.TargetNodeId}");
         return copy;
+    }
+
+    public RelayTamper OnRelayForward(string fromNodeId, Models.Network.P2PPacketEnvelope envelope)
+    {
+        if (!Active) return RelayTamper.Pass;
+        var cfg = _settings.CurrentValue;
+        var accomplices = new HashSet<string>(cfg.Accomplices ?? new(), StringComparer.OrdinalIgnoreCase);
+        // Coordinated: do not disturb traffic to or from an accomplice
+        if (accomplices.Contains(envelope.TargetNodeId) || accomplices.Contains(fromNodeId)) return RelayTamper.Pass;
+
+        var options = new[] { "relay-drop", "relay-delay", "relay-corrupt", "relay-misroute" }
+            .Where(a => cfg.Attacks.Any(x => string.Equals(x, a, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (options.Count == 0) return RelayTamper.Pass;
+        string pick = options[Random.Shared.Next(options.Count)];
+        if (!Has(pick)) return RelayTamper.Pass;
+
+        switch (pick)
+        {
+            case "relay-drop":
+                Log("relay-drop", envelope.TargetNodeId, $"dropped a relayed {envelope.CommandType} from {fromNodeId}");
+                return new RelayTamper(RelayAction.Drop);
+            case "relay-delay":
+                int ms = 3000 + Random.Shared.Next(4000);
+                Log("relay-delay", envelope.TargetNodeId, $"held a relayed {envelope.CommandType} from {fromNodeId} for {ms} ms");
+                return new RelayTamper(RelayAction.Delay, ms);
+            case "relay-corrupt":
+                Log("relay-corrupt", envelope.TargetNodeId, $"corrupted a relayed {envelope.CommandType} from {fromNodeId}");
+                return new RelayTamper(RelayAction.Corrupt);
+            default:
+                Log("relay-misroute", envelope.TargetNodeId, $"misrouted a relayed {envelope.CommandType} from {fromNodeId}");
+                return new RelayTamper(RelayAction.Misroute);
+        }
     }
 
     public void OnSignedRequest(string fromNodeId, string command, string payload)

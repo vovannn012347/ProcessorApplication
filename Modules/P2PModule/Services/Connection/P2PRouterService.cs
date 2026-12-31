@@ -13,6 +13,7 @@ using P2PModule.Interfaces;
 using P2PModule.Models;
 using P2PModule.Models.Network;
 using P2PModule.Services.Discovery;
+using P2PModule.Services.Maintenance;
 using P2PModule.Services.Persistence;
 
 namespace P2PModule.Services.Connection;
@@ -118,6 +119,7 @@ public class P2PRouterService : IP2PRouterService, IDisposable
     private readonly IPeerConnectionManager _connectionManager;
     private readonly INodeIdentityService _identity;
     private readonly IPeerTracker _peerTracker;
+    private readonly IEvilBehaviour? _evil;   // swarm test only: a malicious relay (null / inactive in production)
 
     private class ProgressiveTransferContext
     {
@@ -143,12 +145,14 @@ public class P2PRouterService : IP2PRouterService, IDisposable
             ILogger<P2PRouterService> logger,
             IPeerConnectionManager connectionManager,
             INodeIdentityService identity,
-            IPeerTracker peerTracker)
+            IPeerTracker peerTracker,
+            IEvilBehaviour? evil = null)
     {
         _connectionManager = connectionManager;
         _identity = identity;
         _logger = logger;
         _peerTracker = peerTracker;
+        _evil = evil;
 
         _connectionManager.OnRawMessageReceived += HandleIncomingRawPacket;
     }
@@ -166,7 +170,30 @@ public class P2PRouterService : IP2PRouterService, IDisposable
         // Forward relayed signals down adjacent connection routes
         if (fullEnvelope.CommandType == "RelaySignal" && fullEnvelope.Ttl > 1)
         {
+            var tamper = _evil?.OnRelayForward(senderNodeId, fullEnvelope) ?? RelayTamper.Pass;
+            if (tamper.Action == RelayAction.Drop) return;   // malicious relay: silently withhold
+
             fullEnvelope.Ttl--;
+            if (tamper.Action == RelayAction.Corrupt && !string.IsNullOrEmpty(fullEnvelope.SerializedPayload))
+            {
+                var c = fullEnvelope.SerializedPayload.ToCharArray();
+                c[c.Length / 2] = (char)(c[c.Length / 2] ^ 0x20);   // flip a bit: signature / verify fails downstream
+                fullEnvelope.SerializedPayload = new string(c);
+            }
+            if (tamper.Action == RelayAction.Misroute)
+            {
+                var alt = _connectionManager.GetActiveConnections()
+                    .Where(x => x?.NodeId != null && x.NodeId != senderNodeId && x.NodeId != fullEnvelope.TargetNodeId && x.NodeId != myNodeId
+                                && x.PeerConnection?.connectionState == SIPSorcery.Net.RTCPeerConnectionState.connected)
+                    .Select(x => x.NodeId).OrderBy(_ => Guid.NewGuid()).FirstOrDefault();
+                if (alt != null) { _connectionManager.SendMessageRaw(alt, JsonSerializer.Serialize(fullEnvelope), "p2p-control-channel"); return; }
+            }
+            if (tamper.Action == RelayAction.Delay)
+            {
+                var env = fullEnvelope; int d = tamper.DelayMs;
+                _ = Task.Run(async () => { await Task.Delay(d); await SendEnvelopeDirectOrRelayedAsync(env.TargetNodeId, env); });
+                return;
+            }
             _ = SendEnvelopeDirectOrRelayedAsync(fullEnvelope.TargetNodeId, fullEnvelope);
         }
     }

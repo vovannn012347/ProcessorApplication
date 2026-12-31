@@ -872,9 +872,9 @@ def analyze(args):
         for e in read_lines(p2p_dir(home) / "consensus_events.jsonl"):
             e["_node"] = info["Name"]
             events.append(e)
-    triggers = [e for e in entries if e.get("kind") == "trigger" and e.get("success")]
+    start_entry = run_start(entries)
     # the trigger line is written after the node answered: its own "start" can be a few ms earlier
-    since = _parse_t(triggers[-1]["t"]) - timedelta(seconds=5) if triggers and not args.all else None
+    since = _parse_t(start_entry["t"]) - timedelta(seconds=5) if start_entry and not args.all else None
     if args.since:
         since = _parse_t(args.since if "." in args.since else args.since + ".000")
     if since:
@@ -1007,15 +1007,25 @@ def analyze(args):
         print(f"\nNo snapshots in {log} yet: run  swarm.bat check --watch 15")
 
 
+def run_start(entries):
+    """When the current run began: the last successful consensus trigger, or the last "fresh" if that is newer
+    (history-faker runs never write a trigger - their clock starts them). Returns the log entry or None."""
+    trig = next((e for e in reversed(entries) if e.get("kind") == "trigger" and e.get("success")), None)
+    fresh_mark = next((e for e in reversed(entries) if e.get("kind") == "evil_nodes"), None)   # written by every fresh
+    if fresh_mark and (not trig or _parse_t(fresh_mark["t"]) > _parse_t(trig["t"])):
+        return fresh_mark
+    return trig
+
+
 def collect_events(args, entries):
     """Every node's consensus events, since the last trigger unless --all / --since."""
     events = []
     for home, info in node_homes(args.rid):
         for e in read_lines(p2p_dir(home) / "consensus_events.jsonl"):
             events.append(e)
-    triggers = [e for e in entries if e.get("kind") == "trigger" and e.get("success")]
+    start_entry = run_start(entries)
     # the trigger line is written after the node answered: its own "start" can be a few ms earlier
-    since = _parse_t(triggers[-1]["t"]) - timedelta(seconds=5) if triggers and not args.all else None
+    since = _parse_t(start_entry["t"]) - timedelta(seconds=5) if start_entry and not args.all else None
     if args.since:
         since = _parse_t(args.since if "." in args.since else args.since + ".000")
     if since:
@@ -1335,7 +1345,7 @@ def archive(args):
         print("No swarm homes: nothing to archive.")
         return None
     entries = read_lines(convergence_log(rid))
-    trig = next((e for e in reversed(entries) if e.get("kind") == "trigger" and e.get("success")), None)
+    trig = run_start(entries)
     evil = next((e for e in reversed(entries) if e.get("kind") == "evil_nodes"), None)
     stamp = (trig["t"] if trig else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))[:19].replace(":", "-")
     name = f"{stamp}_N{len(homes)}"

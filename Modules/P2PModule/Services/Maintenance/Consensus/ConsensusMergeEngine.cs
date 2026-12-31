@@ -329,6 +329,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
             if (hasReport)
                 _ratingService.RecordReport(remoteNodeId, nodeId, remoteNode.OwnFor, remoteNode.OwnAgainst, remoteNode.OwnTrap, "consensus");
             double reportedRating = hasReport ? ReportRating(remoteNode) : 0;
+            if (hasReport && operation.Observations.MarkSeeded(nodeId)) SeedBundleReports(operation, nodeId);
             var rcfg = _ratingSettings.CurrentValue;
             double? ownRating = null;
             if (hasReport)
@@ -739,6 +740,22 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
     }
 
     /// <summary>Rating -100..100 of a sender's own evidence on a record (for comparing reporters).</summary>
+    /// <summary>Signed bundle reports on a node, from origins that are not this session's sender, as independent
+    /// comparators for the slander check (a surrounding majority of session partners cannot set the median alone).</summary>
+    private void SeedBundleReports(ConsensusMergeOperation operation, string nodeId)
+    {
+        double w = Math.Max(0.01, _ratingSettings.CurrentValue.UncertaintyWeight);
+        foreach (var b in _ratingService.GetBundles())
+        {
+            if (string.IsNullOrEmpty(b?.Origin) || b.Origin.Equals(nodeId, StringComparison.OrdinalIgnoreCase) ||
+                b.Origin.Equals(_identity.NodeId, StringComparison.OrdinalIgnoreCase)) continue;
+            var item = b.Items?.FirstOrDefault(i => i.NodeId.Equals(nodeId, StringComparison.OrdinalIgnoreCase));
+            if (item == null) continue;
+            double against = item.Against + item.Trap, n = item.For + against + w;
+            operation.Observations.SeedIndependent(nodeId, b.Origin, 100.0 * (item.For - against) / n, _ratingService.MayVote(b.Origin));
+        }
+    }
+
     private double ReportRating(PeerNodeTransferred node)
     {
         double w = Math.Max(0.01, _ratingSettings.CurrentValue.UncertaintyWeight);

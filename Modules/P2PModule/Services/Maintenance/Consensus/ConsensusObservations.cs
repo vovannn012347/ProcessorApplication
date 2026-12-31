@@ -158,7 +158,7 @@ public sealed class ConsensusObservationLedger
     }
 
     // nodeId -> source -> (reported trust score, whether that source may vote); source -> subjects it lied about
-    private readonly Dictionary<string, Dictionary<string, (double Trust, bool Votes)>> _trust = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<string, (double Trust, bool Votes, bool Independent)>> _trust = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _outliers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _compared = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _flagged = new(StringComparer.OrdinalIgnoreCase);
@@ -181,6 +181,23 @@ public sealed class ConsensusObservationLedger
     }
 
     public bool IsFlagged(string source) { lock (_lock) return _flagged.Contains(source); }
+
+    private readonly HashSet<string> _seeded = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether a node's reports from signed bundles were already added as comparators this session.</summary>
+    public bool MarkSeeded(string nodeId) { lock (_lock) return _seeded.Add(nodeId); }
+
+    /// <summary>Adds an independent comparator for a node: a report from a signed trust bundle of a node that is not
+    /// one of this session's partners (it can be dropped on the way, never changed). Not judged, only compared against.</summary>
+    public void SeedIndependent(string nodeId, string source, double trust, bool votes)
+    {
+        if (string.IsNullOrEmpty(source) || trust == 0) return;
+        lock (_lock)
+        {
+            if (!_trust.TryGetValue(nodeId, out var bySource)) _trust[nodeId] = bySource = new(StringComparer.OrdinalIgnoreCase);
+            if (!bySource.ContainsKey(source)) bySource[source] = (trust, votes, true);
+        }
+    }
 
     /// <summary>
     /// Whether one report should not be taken in: it is about a node we know first-hand, and it is past the line from
@@ -226,15 +243,20 @@ public sealed class ConsensusObservationLedger
         {
             if (ownRating.HasValue) _own[nodeId] = ownRating.Value;
             if (!_trust.TryGetValue(nodeId, out var bySource)) _trust[nodeId] = bySource = new(StringComparer.OrdinalIgnoreCase);
-            bySource[source] = (trust, sourceVotes);
+            bySource[source] = (trust, sourceVotes, false);
             if (bySource.Count < 3) return result;
             _own.TryGetValue(nodeId, out var own);
             bool haveOwn = _own.ContainsKey(nodeId);
             foreach (var (src, entry) in bySource)
             {
-                var others = bySource.Where(kv => kv.Value.Votes && !kv.Key.Equals(src, StringComparison.OrdinalIgnoreCase))
-                                     .Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
+                if (entry.Independent) continue;   // a bundle-seeded source: a comparator only, not judged here
+                var othersKv = bySource.Where(kv => kv.Value.Votes && !kv.Key.Equals(src, StringComparison.OrdinalIgnoreCase)).ToList();
+                var others = othersKv.Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
                 if (others.Count < 2) continue;
+                // A finding needs an independent comparator: a signed bundle from a node outside this session's
+                // partners. Without one, the median can be a local majority (colluders surrounding us) - then the
+                // check would flag the honest witnesses. Agreement is still recorded either way.
+                var ind = othersKv.Where(kv => kv.Value.Independent).Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
                 double median = Median(others);
                 double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
                 double line = Math.Max(threshold, 3 * mad);
@@ -244,6 +266,8 @@ public sealed class ConsensusObservationLedger
                 bool agreed = dev <= line || (haveOwn && Math.Abs(entry.Trust - own) <= line);   // we saw the same: not a lie
                 if (_judged.Add(src + "|" + nodeId)) _newJudgements.Add((src, agreed));
                 if (agreed) continue;
+                // ...and the report must also be past the line from the independent comparators' own median
+                if (ind.Count == 0 || Math.Abs(entry.Trust - Median(ind)) <= line) continue;
                 if (!_outliers.TryGetValue(src, out var subjects)) _outliers[src] = subjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!subjects.Add(nodeId)) continue;
                 double excess = dev - line;

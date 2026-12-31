@@ -238,6 +238,10 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
             await _connectionManager.ConnectPeerAsync(t, peer.Identity.SignalingEndpoints.ToArray(), OutboundConnectionType);
         }
 
+        // One outbound slot goes to a random allowed node, not by preference: a few well-rated nodes (a cartel) cannot
+        // take all of a node's links, and we keep observing nodes outside our own group
+        if (_settings.CurrentValue.RandomOutboundSlot) await KeepRandomSlotAsync(currentOutbounds, inboundConnections);
+
         int targetConnections = _settings.CurrentValue.TargetOutboundConnections;
         if (currentOutbounds.Count < targetConnections)
         {
@@ -516,6 +520,26 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
         return string.Empty;
     }
 
+    private string? _randomSlotNodeId;
+
+    private async Task KeepRandomSlotAsync(List<ActivePeerConnection> currentOutbounds, List<ActivePeerConnection> inbound)
+    {
+        if (_randomSlotNodeId != null && currentOutbounds.Any(o => o.NodeId.Equals(_randomSlotNodeId, StringComparison.OrdinalIgnoreCase))) return;
+        var connected = new HashSet<string>(currentOutbounds.Select(o => o.NodeId).Concat(inbound.Select(i => i.NodeId)), StringComparer.OrdinalIgnoreCase);
+        var pool = _peerTracker.GetAvailableNodes(PeerTracker.DefaultNodeComparer)
+            .Where(n => n.Identity?.NodeId != null && n.Identity.NodeId != _identity.NodeId && !connected.Contains(n.Identity.NodeId) &&
+                        n.Identity.SignalingEndpoints?.Count > 0 && _ratingService.IsConnectivityValid(n.Identity.NodeId))
+            .OrderBy(_ => Random.Shared.Next()).Take(3).ToList();
+        foreach (var c in pool)
+        {
+            var conn = await _connectionManager.ConnectPeerAsync(c.Identity.NodeId, c.Identity.SignalingEndpoints.ToArray(), OutboundConnectionType);
+            if (conn == null) continue;
+            _randomSlotNodeId = c.Identity.NodeId;
+            _logger.LogInformation("[P2P Mesh Management] Random outbound slot: {NodeId}.", c.Identity.NodeId);
+            return;
+        }
+    }
+
     public HashSet<string> GetCaredForNodeIds()
     {
         var outbound = _connectionManager.GetActiveConnections()
@@ -525,6 +549,12 @@ public class ManagementService : BackgroundService, IMeshManagementService, IDis
             .ToList();
         int slots = Math.Max(1, _settings.CurrentValue.TargetOutboundConnections);
         var cared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // the random slot is kept on top of the preference slots
+        if (_randomSlotNodeId != null && outbound.Any(c => c.NodeId.Equals(_randomSlotNodeId, StringComparison.OrdinalIgnoreCase)))
+        {
+            cared.Add(_randomSlotNodeId);
+            slots++;
+        }
         var tracker = outbound.FirstOrDefault(c => _peerTracker.GetPeer(c.NodeId)?.Identity.Roles.Contains("tracker") == true);
         if (tracker != null) cared.Add(tracker.NodeId);
         foreach (var c in outbound)

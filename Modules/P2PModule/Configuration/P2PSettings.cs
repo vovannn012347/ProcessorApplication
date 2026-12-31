@@ -40,6 +40,9 @@ public class P2PSettings
     public string DataStoragePath { get; set; } = "./Module_Data/P2P";
     public int StartupDelaySeconds { get; set; } = 15;
     public int TargetOutboundConnections { get; set; } = 3;
+    /// <summary>Keep one extra outbound link to a random allowed node (not chosen by preference): against eclipse by
+    /// well-rated colluders, and so we keep observing nodes outside our opinion group.</summary>
+    public bool RandomOutboundSlot { get; set; } = true;
     //for seeding up the initial conenctions
     public List<string> SeedEndpoints { get; set; } = new();
     //nat punch servers
@@ -123,6 +126,9 @@ public class RatingSettings
     /// <summary>Evidence against a slanderer per lie: (distance from the median - line) / SlanderExcessScale, so a
     /// report just over the line costs ~0 and a +60 node reported at -96 (106 over the line) costs ~2.1.</summary>
     public double SlanderExcessScale { get; set; } = 50;
+    /// <summary>How other nodes' reports combine: "average" (all reporters together count about one witness) or
+    /// "cumulative" (each reporter adds its evidence - many reporters multiply it).</summary>
+    public string ReportFusion { get; set; } = "average";
     /// <summary>Opinion agreement a = (agreed + P) / (agreed + disagreed + P): P = AgreementPrior (a node nobody compared yet is in our group, a = 1).</summary>
     public double AgreementPrior { get; set; } = 2;
     /// <summary>Decay of the agreement counts per day, so a group drifts back once its opinions converge with ours.</summary>

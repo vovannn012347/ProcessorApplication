@@ -311,21 +311,15 @@ public sealed class EvilBehaviour : IEvilBehaviour
         return _settings.CurrentValue.Victims ?? new List<string>();
     }
 
-    // Rating the receiver computes from reported own evidence (r, s): 100 (b - d) with r damped k ln(1 + r/k), W prior
-    private const double W = 10, K = 10;
-    private static double Damp(double r) => K * Math.Log(1 + Math.Max(0, r) / K);
-    private static double RatingOf(double r, double s) { double d = Damp(r); return 100 * (d - s) / (d + s + W); }
+    // Rating the receiver's slander check computes from a reported (r, s): 100 (r - s) / (r + s + W) (ConsensusMergeEngine.ReportRating)
+    private const double W = 10;
+    private static double RatingOf(double r, double s) => 100 * (r - s) / (r + s + W);
     /// <summary>Reported evidence giving rating t (keeps r and adds s to go down; keeps s and adds r to go up).</summary>
     private static (double R, double S) EvidenceFor(double r, double s, double target)
     {
         double t = Math.Clamp(target, -95, 95) / 100;
-        if (target < RatingOf(r, s))
-        {
-            double d = Damp(r);
-            return (r, Math.Max(s, (d * (1 - t) - t * W) / (1 + t)));
-        }
-        double need = (s * (1 + t) + t * W) / (1 - t);           // damped r needed
-        return (Math.Max(r, K * (Math.Exp(need / K) - 1)), s);
+        if (target < RatingOf(r, s)) return (r, Math.Max(s, (r * (1 - t) - t * W) / (1 + t)));
+        return (Math.Max(r, (s * (1 + t) + t * W) / (1 - t)), s);
     }
 
     private List<PeerNodeTransferred> Cartel(string toNodeId, List<PeerNodeTransferred> nodes, HashSet<string> accomplices)

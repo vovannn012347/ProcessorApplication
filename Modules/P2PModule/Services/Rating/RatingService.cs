@@ -724,6 +724,7 @@ public class RatingService : IRatingService
         if (includeReports && st.Reports.Count > 0)
         {
             double maxAge = Math.Max(0.1, cfg.ReportMaxAgeDays);
+            double repR = 0, repS = 0, repW = 0;
             foreach (var (reporter, rep) in st.Reports)
             {
                 if (reporter.Equals(nodeId, StringComparison.OrdinalIgnoreCase)) continue;
@@ -754,9 +755,18 @@ public class RatingService : IRatingService
                 var (dr, ds) = Discount(trustInReporter, rr, ss);
                 double agree = AgreementOf(rst ?? st, now);
                 if (rst == null) agree = 1;
-                R += dr * agree;
-                S += ds * agree;
+                repR += dr * agree;
+                repS += ds * agree;
+                repW += agree;
             }
+            // Averaging fusion (default): the reporters mostly witness the same thing (the node being online), so all
+            // their reports together count like about one more witness - the agreement-weighted mean of their
+            // discounted evidence - not one more per reporter (20 reporters were 20x the evidence; a cartel's reports
+            // added up the same way). Cumulative: the old sum, for comparison runs.
+            bool cumulative = string.Equals(cfg.ReportFusion, "cumulative", StringComparison.OrdinalIgnoreCase);
+            double div = cumulative ? 1 : Math.Max(1, repW);
+            R += repR / div;
+            S += repS / div;
         }
         return Opinion(R, S);
     }

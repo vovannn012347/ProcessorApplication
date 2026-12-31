@@ -432,6 +432,7 @@ def wipe_node_data(home):
                 child.unlink(missing_ok=True)
     for d in ("data", ".build", "logs"):
         shutil.rmtree(home / d, ignore_errors=True)
+    (home / "console.log").unlink(missing_ok=True)   # Linux node output: a new run starts a new log
     for f in ("admin-seed.json",):
         (home / f).unlink(missing_ok=True)
 

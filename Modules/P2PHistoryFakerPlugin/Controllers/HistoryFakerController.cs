@@ -63,4 +63,13 @@ public class HistoryFakerController : Controller
         };
         return Request.IsAjaxRequest() ? PartialView(model) : View(model);
     }
+
+    /// <summary>Starts a held run (setter only).</summary>
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Start()
+    {
+        var result = await _sync.StartRunAsync();
+        return Json(new { result });
+    }
 }

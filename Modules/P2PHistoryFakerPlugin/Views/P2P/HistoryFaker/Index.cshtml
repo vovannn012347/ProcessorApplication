@@ -11,7 +11,29 @@
     <table class="t">
         <tbody>
             <tr><th>History time</th><td class="mono">@Model.HistoryNow.ToString("yyyy-MM-dd HH:mm:ss") UTC</td></tr>
-            <tr><th>Phase</th><td>@Model.Phase, x@(Model.Speed.ToString("0.#"))</td></tr>
+            <tr><th>Phase</th><td>@Model.Phase, x@(Model.Speed.ToString("0.#"))
+                @if (Model.IsSetter && p != null && p.Held)
+                {
+                    <form method="post" action="/P2P/HistoryFaker/Start" class="hf-start" style="display:inline-block;margin-left:10px">
+                        @Html.AntiForgeryToken()
+                        <button type="submit" class="btn">Start the run</button>
+                        <span class="aux">all nodes on both machines are up? history goes fast from now on</span>
+                    </form>
+                    <script>
+                        (function () {
+                            var f = document.querySelector("#history-faker-wrapper .hf-start");
+                            if (!f || f.dataset.bound) return; f.dataset.bound = "1";
+                            f.addEventListener("submit", function (ev) {
+                                ev.preventDefault();
+                                fetch(f.action, { method: "POST", body: new FormData(f), credentials: "same-origin" })
+                                    .then(function (r) { return r.json(); })
+                                    .then(function (j) { f.querySelector(".aux").textContent = "result: " + j.result; f.querySelector("button").disabled = true; })
+                                    .catch(function (e) { f.querySelector(".aux").textContent = "failed: " + e; });
+                            });
+                        })();
+                    </script>
+                }
+            </td></tr>
             <tr><th>Day of run</th><td>@Model.DayOfRun.ToString("0.00")@(p != null ? " of " + p.Days.ToString("0.#") : "")</td></tr>
             <tr><th>Role</th><td>@(Model.IsSetter ? "time setter" : "receiver" + (string.IsNullOrEmpty(Model.FollowedSetter) ? " (any setter)" : " of " + Model.FollowedSetter))</td></tr>
             @if (!Model.IsSetter)

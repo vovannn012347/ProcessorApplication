@@ -89,10 +89,19 @@ public class ClockSyncService : BackgroundService
                 WindowStartMinute = ParseMinute(cfg.WindowStart),
                 WindowMinutes = cfg.WindowMinutes,
             };
+            if (cfg.WaitForStart)
+            {
+                p.Held = true;
+                p.HeldRealUtc = now;
+                p.HeldHistoryUtc = p.StartHistoryUtc.AddSeconds(-Math.Max(0, cfg.StartDelaySeconds));
+            }
             _clock.Apply(p);
             Save(p);
-            _logger.LogInformation("[History faker] New run {Run} as the time setter: history starts at {Start:yyyy-MM-dd HH:mm} in {Delay} s, {Days} days, x{Fast} (window x{Window}).",
-                p.RunId, p.StartHistoryUtc, cfg.StartDelaySeconds, p.Days, p.FastSpeed, p.WindowSpeed);
+            if (p.Held)
+                _logger.LogInformation("[History faker] New run {Run} as the time setter, HELD: history runs at real speed until Start is pressed (History clock page, or swarm history-start).", p.RunId);
+            else
+                _logger.LogInformation("[History faker] New run {Run} as the time setter: history starts at {Start:yyyy-MM-dd HH:mm} in {Delay} s, {Days} days, x{Fast} (window x{Window}).",
+                    p.RunId, p.StartHistoryUtc, cfg.StartDelaySeconds, p.Days, p.FastSpeed, p.WindowSpeed);
         }
         else
         {
@@ -106,6 +115,33 @@ public class ClockSyncService : BackgroundService
             catch (Exception ex) { _logger.LogDebug(ex, "[History faker] Beacon round failed."); }
             await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _settings.CurrentValue.BeaconSeconds)), stoppingToken);
         }
+    }
+
+    /// <summary>Setter: starts a held run now. History goes on from where it is (it never jumps back: the start is put
+    /// a few seconds ahead of the current history time), fast from then on; the new version reaches every node.</summary>
+    public async Task<string> StartRunAsync()
+    {
+        if (!IsSetter) return "not the time setter";
+        var cur = _clock.Parameters;
+        if (cur == null) return "no run";
+        if (!cur.Held) return "already started";
+        var now = DateTime.UtcNow;
+        var hNow = _clock.Now(now);
+        const int lead = 10;
+        var p = new ClockParameters
+        {
+            RunId = cur.RunId, SetterId = cur.SetterId, Version = now.Ticks,
+            StartRealUtc = now.AddSeconds(lead),
+            StartHistoryUtc = hNow.AddSeconds(lead),   // continuous: before StartRealUtc history still runs at real speed
+            Days = cur.Days, FastSpeed = cur.FastSpeed, WindowSpeed = cur.WindowSpeed,
+            WindowStartMinute = cur.WindowStartMinute, WindowMinutes = cur.WindowMinutes,
+            Held = false,
+        };
+        _clock.Apply(p);
+        Save(p);
+        _logger.LogInformation("[History faker] Run {Run} STARTED: fast history from {Start:yyyy-MM-dd HH:mm:ss} in {Lead} s.", p.RunId, p.StartHistoryUtc, lead);
+        await BroadcastAsync(null);
+        return "started";
     }
 
     private async Task BroadcastAsync(string? except)

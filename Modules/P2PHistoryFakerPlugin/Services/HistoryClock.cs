@@ -21,6 +21,11 @@ public class ClockParameters
     /// <summary>Window start, minutes after midnight (history time).</summary>
     public double WindowStartMinute { get; set; }
     public double WindowMinutes { get; set; }
+    /// <summary>Waiting for the start command (WaitForStart): history runs at real speed from HeldHistoryUtc at
+    /// HeldRealUtc, so every node - wherever and whenever it started - is on the same clock until the run begins.</summary>
+    public bool Held { get; set; }
+    public DateTime HeldRealUtc { get; set; }
+    public DateTime HeldHistoryUtc { get; set; }
 
     public DateTime EndHistoryUtc => StartHistoryUtc.AddDays(Math.Max(0, Days));
 }
@@ -76,6 +81,7 @@ public class HistoryClock : IP2PTimeSource
         {
             var p = _p;
             if (p == null) return _standstill + (realUtc - _createdReal);
+            if (p.Held) return p.HeldHistoryUtc + (realUtc - p.HeldRealUtc);
             if (realUtc <= p.StartRealUtc) return p.StartHistoryUtc - (p.StartRealUtc - realUtc);
             if (realUtc < _segReal) { _segReal = p.StartRealUtc; _segHistory = p.StartHistoryUtc; }   // real clock went back
 
@@ -103,7 +109,7 @@ public class HistoryClock : IP2PTimeSource
         get
         {
             var p = Parameters;
-            if (p == null) return 1;
+            if (p == null || p.Held) return 1;
             var real = DateTime.UtcNow;
             if (real <= p.StartRealUtc) return 1;
             var h = Now(real);
@@ -112,13 +118,14 @@ public class HistoryClock : IP2PTimeSource
         }
     }
 
-    /// <summary>"before start", "fast", "window", "ended" or "no parameters".</summary>
+    /// <summary>"waiting for start", "before start", "fast", "window", "ended" or "no parameters".</summary>
     public string Phase
     {
         get
         {
             var p = Parameters;
             if (p == null) return "no parameters";
+            if (p.Held) return "waiting for start";
             var real = DateTime.UtcNow;
             if (real <= p.StartRealUtc) return "before start";
             var h = Now(real);
@@ -132,7 +139,7 @@ public class HistoryClock : IP2PTimeSource
         get
         {
             var p = Parameters;
-            return p == null ? 0 : Math.Max(0, (Now(DateTime.UtcNow) - p.StartHistoryUtc).TotalDays);
+            return p == null || p.Held ? 0 : Math.Max(0, (Now(DateTime.UtcNow) - p.StartHistoryUtc).TotalDays);
         }
     }
 

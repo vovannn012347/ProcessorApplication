@@ -63,6 +63,13 @@ public class HistoryFakerPlugin : IModulePlugin
     {
         endpoints.MapGet(HistoryClockBannerViewComponent.TextPath, (HistoryClock clock) => Results.Text(HistoryClockBannerViewComponent.Text(clock)))
             .AllowAnonymous();   // otherwise the sign-in check answers with the login page
+        // Start a held run from the same machine (swarm.py history-start): loopback callers only
+        endpoints.MapPost("/p2p/history-faker/start", async (HttpContext ctx, ClockSyncService sync) =>
+        {
+            var ip = ctx.Connection.RemoteIpAddress;
+            if (ip == null || !System.Net.IPAddress.IsLoopback(ip)) return Results.StatusCode(403);
+            return Results.Text(await sync.StartRunAsync());
+        }).AllowAnonymous();
     }
 
     public IEnumerable<PluginSlotContribution> GetUiContributions() => new[]

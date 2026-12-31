@@ -19,6 +19,10 @@ public class FakerSettings
     public string? StartHistoryUtc { get; set; }
     /// <summary>Real seconds after the setter creates a run before history time starts moving (nodes connect meanwhile).</summary>
     public int StartDelaySeconds { get; set; } = 60;
+    /// <summary>Setter: create the run held (history at real speed) and start it only on the Start command (History
+    /// clock page button, or POST /p2p/history-faker/start from the same machine) - for swarms started in parts,
+    /// e.g. on two machines.</summary>
+    public bool WaitForStart { get; set; }
     /// <summary>History days the run lasts; then history time stops.</summary>
     public double Days { get; set; } = 14;
 

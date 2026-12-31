@@ -340,6 +340,9 @@ def prepare(args):
                 if getattr(args, "evil_strike_day", None) is not None:
                     evil_cfg["StrikeAfterDays"] = args.evil_strike_day
             p2p_override["EvilSettings"] = evil_cfg
+        if getattr(args, "hold_history", False):
+            # the time setter creates the run held; it starts on "history-start" (or the History clock page button)
+            p2p_override.setdefault("Plugins", {}).setdefault("HistoryFaker", {})["WaitForStart"] = True
         write_json(home / "Modules" / "P2PModule" / f"appsettings.P2P.{ENVIRONMENT}.json", p2p_override)
         clinic = home / "Modules" / "ProviderlessModule" / f"appsettings.Providerless.{ENVIRONMENT}.json"
         node["Public"] = nodes.index(node) < public_count
@@ -1091,6 +1094,19 @@ def attack_report(args):
             print(f"    target {t}: {'same' if diff == 0 else f'{diff} node(s) differ'} (day {sets.get(t, (None, '?'))[1]})")
 
 
+def history_start(args):
+    """Starts the held history run on the time setter (a node on this machine, default the first one)."""
+    import urllib.request
+    homes = node_homes(args.rid)
+    port = args.port or (int(homes[0][1]["Port"]) if homes else 6101)
+    req = urllib.request.Request(f"http://localhost:{port}/p2p/history-faker/start", data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            print(f"history-start on port {port}: {r.read().decode('utf-8', 'replace')}")
+    except Exception as e:
+        sys.exit(f"history-start on port {port} failed: {e}")
+
+
 def nat_report(args):
     """Which ICE pair the links use (from connection_events.jsonl "up" events, reason ice=<local>-><remote> <addr>),
     split into links between this machine's nodes and links to nodes on other machines (peers without a home here).
@@ -1396,6 +1412,8 @@ def main():
         p.add_argument("--clinic-ids", action="store_true", help="also use each name as the node's Clinic ID")
         p.add_argument("--public", type=int, default=0,
                        help="give the first N nodes their own public Cloudflare Worker tunnel (<name>.<zone>); default 0")
+        p.add_argument("--hold-history", action="store_true",
+                       help="history faker: the time setter waits for 'history-start' before the fast run (for swarms started in parts)")
         p.add_argument("--worker-url", default="",
                        help="the Cloudflare Worker provisioning URL for --public (no join key needed unless the Worker has JOIN_KEY set)")
         p.add_argument("--worker-settings", default="",
@@ -1495,6 +1513,9 @@ def main():
     p.add_argument("--all", action="store_true", help="everything in the logs, not only since the last trigger")
     p.add_argument("--since", default="", help="UTC start, e.g. 2026-11-24T02:10:00")
 
+    p = sub.add_parser("history-start")
+    p.add_argument("--port", type=int, default=0, help="port of the time setter (default: the first node on this machine)")
+
     p = sub.add_parser("nat-report")
 
     p = sub.add_parser("attack-report")
@@ -1515,7 +1536,7 @@ def main():
     else:
         {"build": build, "prepare": prepare, "fresh": fresh, "start": start, "stop": stop, "status": status,
          "consensus": consensus, "check": check, "analyze": analyze, "test": test, "viz": viz, "bench": bench,
-         "archive": archive, "attack-report": attack_report, "nat-report": nat_report}[args.command](args)
+         "archive": archive, "attack-report": attack_report, "nat-report": nat_report, "history-start": history_start}[args.command](args)
 
 
 LONG_COMMANDS = {"test", "bench", "build", "fresh", "up"}

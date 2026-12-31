@@ -54,6 +54,8 @@ public class P2PSettings
 
     public int HttpTimeoutSeconds { get; set; } = 10; //default timeout
     public int DefaultHandshakeTimeoutSeconds { get; set; } = 10;
+    /// <summary>An incoming link set up through relayed signalling is closed if its handshake is not done this many
+    /// seconds after it was opened (the name is kept so stored settings still apply).</summary>
     public int MaxRelayInactivitySeconds { get; set; } = 45;
     public int DefaultRequestTimeoutSeconds { get; set; } = 10;
     public int TimeSyncIntervalSeconds { get; set; } = 120;

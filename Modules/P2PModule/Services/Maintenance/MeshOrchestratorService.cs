@@ -147,14 +147,14 @@ public class MeshOrchestratorService : BackgroundService
 
     /// <summary>
     /// Checks active connection states, drops connections with bankrupt trust scores,
-    /// and prunes inactive WebRTC relay paths.
+    /// and closes relayed links that never complete their handshake.
     /// </summary>
     private async Task EnforceTopologyWatchdogAsync()
     {
         var activeConnections = _connectionManager.GetActiveConnections().ToList();
         var now = DateTime.UtcNow;
 
-        var maxTemporaryInactivity = _generalSettings.CurrentValue.MaxRelayInactivitySeconds > 0
+        var handshakeDeadline = _generalSettings.CurrentValue.MaxRelayInactivitySeconds > 0
             ? _generalSettings.CurrentValue.MaxRelayInactivitySeconds
             : 45;
 
@@ -182,23 +182,22 @@ public class MeshOrchestratorService : BackgroundService
                 continue;
             }
 
-            // WebRTC Temporary connections Pruning
-            // temporary connectiosn are conenctions that have been estabilished but not yet completed handshake
+            // "temporary" = an incoming link set up through relayed signalling, not yet through its handshake.
+            // - handshaked: it is an ordinary inbound link now (the handshake added "inbound"); the mark goes at once.
+            //   Whether it stays is the dialling side's call (it trims links that are not its mesh slots).
+            // - not handshaked within MaxRelayInactivitySeconds of being opened: closed. (This used to be an idle
+            //   timer, but gossip refreshes the activity of every handshaked link, so it never fired after the handshake.)
             if (conn.ConnectionTypes.Contains("temporary"))
             {
-                if ((now - conn.LastActivity).TotalSeconds >= maxTemporaryInactivity)
+                if (conn.IsHandshaked)
                 {
-                    _logger.LogWarning("[P2P Mesh] Relay timeout hit for {NodeId}. Dropping 'relay' role.", conn.NodeId);
-
-                    // First, drop the "relay" role
                     conn.ConnectionTypes.Remove("temporary");
-
-                    // Only then check whether it was promoted (has any other roles remaining, e.g., outbound/inbound).
-                    // If no other roles, drop the connection.
-                    if (!conn.ConnectionTypes.Any())
-                    {
-                        await _connectionManager.KillConnectionAsync(conn.NodeId, "Temporary relay tunnel inactivity timeout");
-                    }
+                    if (!conn.ConnectionTypes.Contains("outbound")) conn.ConnectionTypes.Add("inbound");
+                }
+                else if ((now - conn.ConnectedAt).TotalSeconds >= handshakeDeadline)
+                {
+                    await _connectionManager.KillConnectionAsync(conn.NodeId, $"relayed link not handshaked within {handshakeDeadline} s");
+                    continue;
                 }
             }
 

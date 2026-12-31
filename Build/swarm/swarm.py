@@ -1141,7 +1141,9 @@ def nat_report(args):
         total = sum(c.values())
         print(f"  {label}: {total} link set-up(s)")
         for pair, n in c.most_common():
-            kind = "relay (TURN)" if "relay" in pair else "srflx (NAT via STUN)" if "srflx" in pair or "prflx" in pair else "host (same network)"
+            kind = ("relay (TURN)" if "relay" in pair else "srflx (NAT via STUN)" if "srflx" in pair
+                    else "prflx (address learned from the peer's checks: NAT or a second local address)" if "prflx" in pair
+                    else "host (direct address, no NAT)")
             print(f"    {pair:<18} {n:>5}  {100 * n / total:5.1f} %   {kind}")
     print(f"  distinct cross-machine node pairs linked: {len(peers_remote)}")
     if no_info:

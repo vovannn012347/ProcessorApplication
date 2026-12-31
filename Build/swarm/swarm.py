@@ -340,6 +340,10 @@ def prepare(args):
                 if getattr(args, "evil_strike_day", None) is not None:
                     evil_cfg["StrikeAfterDays"] = args.evil_strike_day
             p2p_override["EvilSettings"] = evil_cfg
+        stun = [s.strip() for s in (getattr(args, "stun", "") or "").split(",") if s.strip()]
+        if stun:
+            # nodes on different networks (NAT test): ICE needs STUN to find the public (srflx) address
+            p2p_override["P2PSettings"]["StunServers"] = stun
         if getattr(args, "hold_history", False):
             # the time setter creates the run held; it starts on "history-start" (or the History clock page button)
             p2p_override.setdefault("Plugins", {}).setdefault("HistoryFaker", {})["WaitForStart"] = True
@@ -1412,6 +1416,9 @@ def main():
         p.add_argument("--clinic-ids", action="store_true", help="also use each name as the node's Clinic ID")
         p.add_argument("--public", type=int, default=0,
                        help="give the first N nodes their own public Cloudflare Worker tunnel (<name>.<zone>); default 0")
+        p.add_argument("--stun", default="",
+                       help="comma-separated STUN servers for the nodes (the swarm preset has none: all nodes on one PC), "
+                            "e.g. stun:stun.l.google.com:19302 - needed when the nodes are on different networks")
         p.add_argument("--hold-history", action="store_true",
                        help="history faker: the time setter waits for 'history-start' before the fast run (for swarms started in parts)")
         p.add_argument("--worker-url", default="",

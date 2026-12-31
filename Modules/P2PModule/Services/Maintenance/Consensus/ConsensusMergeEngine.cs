@@ -338,7 +338,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                 if (own.For + own.Against >= 1) ownRating = _ratingService.GetOpinion(nodeId, includeReports: false).Rating;
             }
             foreach (var f in hasReport
-                         ? operation.Observations.ObserveTrust(nodeId, remoteNodeId, reportedRating, _ratingService.MayVote(remoteNodeId), ownRating, Math.Max(1, rcfg.SlanderThreshold))
+                         ? operation.Observations.ObserveTrust(nodeId, remoteNodeId, reportedRating, _ratingService.MayVote(remoteNodeId), ownRating, Math.Max(1, rcfg.SlanderThreshold), rcfg.SlanderMadFactor)
                          : new List<ConsensusObservationLedger.SlanderFinding>())
             {
                 string src = f.Source; int subjects = f.Subjects;
@@ -366,7 +366,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
                     SubjectNodeId = src,
                     ConsensusDate = operation.TargetDate,
                     DetectedByNodeId = _identity.NodeId,
-                    Reason = $"Trust scores (from the reporter's own evidence) far from the median of the other voters (more than max({rcfg.SlanderThreshold:F0}, 3 x MAD)) and not backed by our own evidence, on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence). Penalty {weight:F2}; its reports dropped.",
+                    Reason = $"Trust scores (from the reporter's own evidence) far from the median of the other voters (more than max({rcfg.SlanderThreshold:F0}, {rcfg.SlanderMadFactor:0.#} x MAD), past the independent comparators' median too) and not backed by our own evidence, on {subjects} different nodes and at least 30 % of those comparable (opinions, not signed: local evidence). Penalty {weight:F2}; its reports dropped.",
                     Details = new { example = nodeId, value = f.Value, median = f.Median, excess = f.Excess },
                     PenalizedNodeIds = new List<string> { src },
                 }, _logger);
@@ -374,7 +374,7 @@ public class ConsensusMergeEngine : IConsensusMergeEngine
 
             // One report on a node we know first-hand that contradicts both our view and the other voters: not taken in
             if (hasReport && ownRating.HasValue && !operation.Observations.IsFlagged(remoteNodeId) &&
-                operation.Observations.ContradictsOwnAndMedian(nodeId, remoteNodeId, Math.Max(1, rcfg.SlanderThreshold)))
+                operation.Observations.ContradictsOwnAndMedian(nodeId, remoteNodeId, Math.Max(1, rcfg.SlanderThreshold), rcfg.SlanderMadFactor))
             {
                 _ratingService.DropReport(remoteNodeId, nodeId, "contradicts our own evidence and the other voters");
                 _logger.LogInformation("[Consensus Engine] Report of {Source} on {NodeId} ({Value:F0}) contradicts our own rating ({Own:F0}) and the other voters; not taken in.",

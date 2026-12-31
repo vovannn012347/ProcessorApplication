@@ -205,7 +205,7 @@ public sealed class ConsensusObservationLedger
     /// 3-node pattern never flags). Only this report is left out; the source is not flagged for it.
     /// Call after ObserveTrust for the same report.
     /// </summary>
-    public bool ContradictsOwnAndMedian(string nodeId, string source, double threshold)
+    public bool ContradictsOwnAndMedian(string nodeId, string source, double threshold, double madFactor = 4)
     {
         lock (_lock)
         {
@@ -216,7 +216,7 @@ public sealed class ConsensusObservationLedger
             if (others.Count < 2) return false;
             double median = Median(others);
             double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
-            double line = Math.Max(threshold, 3 * mad);
+            double line = Math.Max(threshold, Math.Max(1, madFactor) * mad);
             return Math.Abs(entry.Trust - median) > line && Math.Abs(entry.Trust - own) > line;
         }
     }
@@ -232,7 +232,7 @@ public sealed class ConsensusObservationLedger
     /// (a witness of a targeted attack differs on the few attackers, a slanderer on a third of everyone).
     /// Returns the flag (with the lies so far) once, then each further lie of a flagged source.
     /// </summary>
-    public List<SlanderFinding> ObserveTrust(string nodeId, string source, double trust, bool sourceVotes, double? ownRating, double threshold = 50)
+    public List<SlanderFinding> ObserveTrust(string nodeId, string source, double trust, bool sourceVotes, double? ownRating, double threshold = 25, double madFactor = 4)
     {
         var result = new List<SlanderFinding>();
         if (string.IsNullOrEmpty(source)) return result;
@@ -259,7 +259,7 @@ public sealed class ConsensusObservationLedger
                 var ind = othersKv.Where(kv => kv.Value.Independent).Select(kv => kv.Value.Trust).OrderBy(v => v).ToList();
                 double median = Median(others);
                 double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
-                double line = Math.Max(threshold, 3 * mad);
+                double line = Math.Max(threshold, Math.Max(1, madFactor) * mad);
                 if (!_compared.TryGetValue(src, out var compared)) _compared[src] = compared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 compared.Add(nodeId);
                 double dev = Math.Abs(entry.Trust - median);

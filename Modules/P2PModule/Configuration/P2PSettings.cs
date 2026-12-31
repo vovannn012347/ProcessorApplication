@@ -119,10 +119,13 @@ public class RatingSettings
     /// <summary>Accepted a merge and sent no records (from the second time).</summary>
     public double WithholdWeight { get; set; } = 2;
     /// <summary>
-    /// Slander line: a source's reported rating counts as a lie on a node when it is further than
-    /// max(SlanderThreshold, 3 x MAD) from the median of the other voters' reports on that node (rating scale -100..100).
+    /// Slander line, relative to how much the honest reporters disagree: a report is past the line on a node when it is
+    /// further than max(SlanderThreshold, SlanderMadFactor x MAD) from the median of the other voters' reports on that
+    /// node (rating scale -100..100). Tight when they agree (a quiet +-40 shift is caught), loose when they really differ.
     /// </summary>
-    public double SlanderThreshold { get; set; } = 50;
+    public double SlanderThreshold { get; set; } = 25;
+    /// <summary>How many median absolute deviations of the other voters' reports the line is at least.</summary>
+    public double SlanderMadFactor { get; set; } = 4;
     /// <summary>Evidence against a slanderer per lie: (distance from the median - line) / SlanderExcessScale, so a
     /// report just over the line costs ~0 and a +60 node reported at -96 (106 over the line) costs ~2.1.</summary>
     public double SlanderExcessScale { get; set; } = 50;

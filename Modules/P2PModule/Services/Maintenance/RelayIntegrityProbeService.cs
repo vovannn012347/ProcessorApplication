@@ -24,6 +24,9 @@ namespace P2PModule.Services.Maintenance;
 /// - receipt hash != what we sent  -> R delivered different bytes than we signed: our signed original plus D's signed
 ///   receipt are a cryptographic proof that the relay we entrusted tampered, so R gets the full-force (Trapdoor) penalty;
 /// - no receipt while D is reachable, repeatedly -> R is systematically dropping/misrouting: a withholding penalty.
+/// - R says it has no live link to D -> no sample at all (an honest relay cannot deliver to a node it is not linked to;
+///   counting that as a drop penalized every honest node once the session closed its extra links);
+/// - a receipt signed by a node other than D -> misrouted: a fail sample.
 /// Runs everywhere (a real defence); off when RelayProbeMinutes = 0.
 /// </summary>
 public sealed class RelayIntegrityProbeService : BackgroundService
@@ -54,7 +57,7 @@ public sealed class RelayIntegrityProbeService : BackgroundService
     }
 
     private sealed class Probe { public string Nonce = ""; public string Origin = ""; public string Final = ""; public string Blob = ""; public string Sig = ""; }
-    private sealed class Receipt { public string Nonce = ""; public string Origin = ""; public string Final = ""; public string RecvHash = ""; public bool Ok; public string Sig = ""; }
+    private sealed class Receipt { public string Nonce = ""; public string Origin = ""; public string Final = ""; public string RecvHash = ""; public bool Ok; public string Sig = ""; public bool NoLink; }
 
     private static string Hash(string s) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
     private static string ProbeContent(string nonce, string origin, string final, string blobHash) => $"RELAYPROBE|{nonce}|{origin}|{final}|{blobHash}";
@@ -114,19 +117,39 @@ public sealed class RelayIntegrityProbeService : BackgroundService
         var probe = new Probe { Nonce = nonce, Origin = me, Final = final, Blob = blob, Sig = sig };
 
         var result = await _router.SendRequestAsync(relay, ForwardCommand, JsonSerializer.Serialize(probe),
-            new RouteSettings { Timeout = TimeSpan.FromSeconds(15), CancellationToken = ct });
+            // longer than the relay's own wait for D (channel restart wait + its 10 s request), so a slow but honest relay is not a "drop"
+            new RouteSettings { Timeout = TimeSpan.FromSeconds(30), CancellationToken = ct });
 
-        if (!result.IsSuccess || string.IsNullOrEmpty(result.Payload)) { Record(relay, false); return; }   // no receipt: a fail sample
+        if (!result.IsSuccess || string.IsNullOrEmpty(result.Payload)) { Fail(relay, final, "no answer from the relay"); return; }
         Receipt? r = null;
         try { r = JsonSerializer.Deserialize<Receipt>(result.Payload); } catch { }
-        if (r == null || string.IsNullOrEmpty(r.Sig)) { Record(relay, false); return; }
+        if (r == null) { Fail(relay, final, "unreadable answer"); return; }
+        if (r.NoLink)
+        {
+            _logger.LogDebug("[Relay Probe] {Relay} has no live link to {Final}: no sample.", relay, final);
+            return;   // not the relay's fault - it cannot deliver to a node it is not linked to
+        }
+        if (string.IsNullOrEmpty(r.Sig)) { Fail(relay, final, "the relay brought no receipt"); return; }
+
+        // a receipt from some other node: the relay delivered our probe elsewhere (misroute) - if that node really signed it
+        if (!string.IsNullOrEmpty(r.Final) && !r.Final.Equals(final, StringComparison.OrdinalIgnoreCase))
+        {
+            var otherKey = _peerTracker.GetPeer(r.Final)?.Identity?.PublicVerifyKey;
+            bool otherOk = false;
+            try { otherOk = otherKey != null && otherKey.Length > 0 && P2PCrypto.TestSignature(ReceiptContent(r), otherKey, Convert.FromBase64String(r.Sig)); }
+            catch { otherOk = false; }
+            if (otherOk) Fail(relay, final, $"misrouted to {r.Final}");
+            else Fail(relay, final, "receipt signed by nobody we know");
+            return;
+        }
 
         // the receipt must be signed by D (the final node) with the key we know for it
         var dKey = _peerTracker.GetPeer(final)?.Identity?.PublicVerifyKey;
-        bool dSigOk = dKey != null && dKey.Length > 0;
-        try { dSigOk = dSigOk && P2PCrypto.TestSignature(ReceiptContent(r), dKey!, Convert.FromBase64String(r.Sig)); }
+        if (dKey == null || dKey.Length == 0) return;   // we cannot check D's signature at all: no sample
+        bool dSigOk;
+        try { dSigOk = P2PCrypto.TestSignature(ReceiptContent(r), dKey, Convert.FromBase64String(r.Sig)); }
         catch { dSigOk = false; }
-        if (!dSigOk) { Record(relay, false); return; }   // D unreachable or its key rotated: treated as a non-delivery, not a lie
+        if (!dSigOk) { Fail(relay, final, "receipt signature does not verify with the final node's key"); return; }
 
         if (r.Ok && string.Equals(r.RecvHash, sentHash, StringComparison.Ordinal)) { Record(relay, true); return; }
 
@@ -143,6 +166,12 @@ public sealed class RelayIntegrityProbeService : BackgroundService
             });
         }
         catch { }
+        Record(relay, false);
+    }
+
+    private void Fail(string relay, string final, string why)
+    {
+        _logger.LogInformation("[Relay Probe] probe via {Relay} to {Final} failed: {Why}.", relay, final, why);
         Record(relay, false);
     }
 
@@ -190,6 +219,11 @@ public sealed class RelayIntegrityProbeService : BackgroundService
                 .Select(x => x.NodeId!).OrderBy(_ => Guid.NewGuid()).FirstOrDefault();
             if (alt != null) final = alt;
         }
+
+        // an honest relay can only deliver over a live link; say so instead of failing (the origin takes no sample)
+        bool linked = _connections.GetActiveConnections().Any(x => x != null && x.IsHandshaked
+                        && string.Equals(x.NodeId, final, StringComparison.OrdinalIgnoreCase));
+        if (!linked) return JsonSerializer.Serialize(new Receipt { Nonce = p.Nonce, Origin = p.Origin, Final = p.Final, NoLink = true });
 
         var inner = new Probe { Nonce = p.Nonce, Origin = p.Origin, Final = p.Final, Blob = p.Blob, Sig = p.Sig };
         var r = await _router.SendRequestAsync(final, DeliverCommand, JsonSerializer.Serialize(inner),

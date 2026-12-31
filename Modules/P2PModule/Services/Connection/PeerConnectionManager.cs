@@ -1121,6 +1121,31 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
     /// one, and every heartbeat timed out until the link was rebuilt. So dials to one node are serialized; the
     /// second caller then finds the connection the first one made and reuses it.
     /// </summary>
+    /// <summary>
+    /// The SDP to send, once ICE has gathered its candidates (at most <paramref name="maxWait"/>). The offer/answer
+    /// is sent once over HTTP or relayed signalling - there is no trickle of later candidates - so an SDP made before
+    /// STUN answered held only local addresses, and two nodes behind different NATs had no address pair at all.
+    /// Also logs ICE failure, which used to pass silently (the link just vanished).
+    /// </summary>
+    private async Task<string> SdpAfterGatheringAsync(RTCPeerConnection pc, string nodeId, Func<RTCSessionDescriptionInit> make, string firstSdp)
+    {
+        WatchIce(pc, nodeId);
+        if ((_settings.CurrentValue.StunServers?.Count ?? 0) == 0) return firstSdp;   // nothing to wait for
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (pc.iceGatheringState != RTCIceGatheringState.complete && DateTime.UtcNow < until)
+            await Task.Delay(100);
+        try { return make().sdp ?? firstSdp; } catch { return firstSdp; }
+    }
+
+    private void WatchIce(RTCPeerConnection pc, string nodeId)
+    {
+        pc.onconnectionstatechange += state =>
+        {
+            if (state == RTCPeerConnectionState.failed)
+                _logger.LogWarning("[P2P Transport] WebRTC connection to {NodeId} failed (ICE found no working address pair - NAT?).", nodeId);
+        };
+    }
+
     public async Task<ActivePeerConnection?> ConnectPeerAsync(string nodeId, string[] signalingEndpoints, string connectionType)
     {
         if (string.IsNullOrEmpty(nodeId)) return null;
@@ -1343,6 +1368,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
 
                 var offer = pc.createOffer();
                 await pc.setLocalDescription(offer);
+                string offerSdp = await SdpAfterGatheringAsync(pc, nodeId, () => pc.createOffer(), offer.sdp);
 
                 try
                 {
@@ -1350,7 +1376,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
                         new WebRTCSignalPayload
                         {
                             SenderNodeId = _identityService.NodeId,
-                            Sdp = offer.sdp,
+                            Sdp = offerSdp,
                             Type = RTCSdpType.offer.ToString(),
                             HandShakeId = handshakeId.Value
                         });
@@ -1524,6 +1550,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
 
         var offer = pc.createOffer();
         await pc.setLocalDescription(offer);
+        string relayedOfferSdp = await SdpAfterGatheringAsync(pc, targetNodeId, () => pc.createOffer(), offer.sdp);
 
         try
         {
@@ -1531,7 +1558,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             {
                 OriginNodeId = _identityService.NodeId,
                 TargetNodeId = targetNodeId,
-                Sdp = offer.sdp,
+                Sdp = relayedOfferSdp,
                 Type = RTCSdpType.offer.ToString(),
                 HandShakeId = Guid.Empty
             };
@@ -1736,6 +1763,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             pc.setRemoteDescription(new RTCSessionDescriptionInit { sdp = offerSdp, type = RTCSdpType.offer });
             var answer = pc.createAnswer();
             await pc.setLocalDescription(answer);
+            string answerSdp = await SdpAfterGatheringAsync(pc, senderNodeId, () => pc.createAnswer(), answer.sdp);
 
             conn.IsHandshaked = true;
             conn.HandshakedAtUtc = DateTime.UtcNow;
@@ -1752,7 +1780,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             RememberLinkKey(senderNodeId, handshakeId);
             MarkOnline(senderNodeId);
 
-            return answer.sdp;
+            return answerSdp;
         }
         catch { 
             ClosePeerConnection(pc); 
@@ -1817,6 +1845,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             pc.setRemoteDescription(new RTCSessionDescriptionInit { sdp = offerSdp, type = RTCSdpType.offer });
             var answer = pc.createAnswer();
             await pc.setLocalDescription(answer);
+            string answerSdp = await SdpAfterGatheringAsync(pc, senderNodeId, () => pc.createAnswer(), answer.sdp);
 
             conn.ConnectedAt = DateTime.UtcNow;
             conn.LastActivity = DateTime.UtcNow;
@@ -1825,7 +1854,7 @@ public class PeerConnectionManager : IPeerConnectionManager, IDisposable
             {
                 OriginNodeId = _identityService.NodeId,
                 TargetNodeId = senderNodeId,
-                Sdp = answer.sdp,
+                Sdp = answerSdp,
                 Type = RTCSdpType.answer.ToString(),
                 HandShakeId = Guid.Empty
             };

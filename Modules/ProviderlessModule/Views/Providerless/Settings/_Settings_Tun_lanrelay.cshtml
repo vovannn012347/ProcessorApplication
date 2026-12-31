@@ -19,7 +19,7 @@
     </div>
     <div class="f">
         <label>Join Key <span class="tip" tabindex="0" data-tip="Only if the relay has join_key set."></span></label>
-        <input name="TunnelSettings[@key].JoinKey" value="@settings.JoinKey" type="password" />
+        <input name="TunnelSettings[@key].JoinKey" value="" type="password" autocomplete="new-password" placeholder="@(string.IsNullOrEmpty(settings.JoinKey) ? "" : "(stored - leave empty to keep)")" />
     </div>
 </div>
 <div class="cols">

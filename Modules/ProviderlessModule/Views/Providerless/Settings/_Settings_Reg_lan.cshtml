@@ -19,6 +19,6 @@
     </div>
     <div class="f">
         <label>Join Key</label>
-        <input name="RegistrySettings[@key].JoinKey" value="@settings.JoinKey" type="password" />
+        <input name="RegistrySettings[@key].JoinKey" value="" type="password" autocomplete="new-password" placeholder="@(string.IsNullOrEmpty(settings.JoinKey) ? "" : "(stored - leave empty to keep)")" />
     </div>
 </div>

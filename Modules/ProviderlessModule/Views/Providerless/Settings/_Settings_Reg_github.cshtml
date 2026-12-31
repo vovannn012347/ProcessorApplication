@@ -16,6 +16,15 @@
     <div class="f"><label>Path</label><input name="RegistrySettings[@key].RegistryPath" value="@settings.RegistryPath" /></div>
 </div>
 <div class="f">
-    <label>Access Token</label>
-    <input name="RegistrySettings[@key].GitHubToken" value="@settings.GitHubToken" type="password" placeholder="ghp_xxxxxxxxxxxx" class="mono" />
+    <label>Access Token <span class="tip" tabindex="0" data-tip="Not shown once stored. Leave empty to keep the stored token; type a new one to replace it."></span></label>
+    <input name="RegistrySettings[@key].GitHubToken" value="" type="password" autocomplete="new-password"
+           placeholder="@(string.IsNullOrEmpty(settings.GitHubToken) ? "github_pat_… / ghp_…" : "(stored - leave empty to keep)")" class="mono" />
+</div>
+<div class="f">
+    <label>Resolver site URL <span class="tip" tabindex="0" data-tip="The GitHub Pages site that resolves a clinic id to its current address (e.g. https://owner.github.io/medical-portal-resolver)."></span></label>
+    <input name="RegistrySettings[@key].ResolverSiteUrl" value="@settings.ResolverSiteUrl" placeholder="https://owner.github.io/medical-portal-resolver" />
+</div>
+<div class="cols">
+    <div class="f"><label>GitHub API URL</label><input name="RegistrySettings[@key].GitHubUrl" value="@settings.GitHubUrl" placeholder="https://api.github.com/" /></div>
+    <div class="f"><label>Force update every (hours) <span class="tip" tabindex="0" data-tip="Re-publish the registry entry at least this often, even when nothing changed."></span></label><input type="number" step="0.5" name="RegistrySettings[@key].ForceUpdateIntervalHours" value="@settings.ForceUpdateIntervalHours.ToString(System.Globalization.CultureInfo.InvariantCulture)" /></div>
 </div>

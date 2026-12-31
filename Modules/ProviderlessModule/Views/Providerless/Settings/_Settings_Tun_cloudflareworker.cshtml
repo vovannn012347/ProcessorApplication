@@ -24,7 +24,7 @@
 <div class="cols">
     <div class="f">
         <label>Join Key <span class="tip" tabindex="0" data-tip="Only if the Worker has JOIN_KEY set."></span></label>
-        <input name="TunnelSettings[@key].JoinKey" value="@settings.JoinKey" type="password" />
+        <input name="TunnelSettings[@key].JoinKey" value="" type="password" autocomplete="new-password" placeholder="@(string.IsNullOrEmpty(settings.JoinKey) ? "" : "(stored - leave empty to keep)")" />
     </div>
     <div class="f">
         <label>Rotate Tunnel (days) <span class="tip" tabindex="0" data-tip="Replace the tunnel, and its token, after this many days. 0 = never."></span></label>

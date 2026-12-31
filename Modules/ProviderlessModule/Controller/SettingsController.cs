@@ -197,6 +197,10 @@ public class SettingsController : Controller
             if (!postedFields.Contains($"{formPrefix}.{prop.Name}")) continue;
             if (obj is PortalAccessSettings && GeneratedGeneralFields.Contains(prop.Name)) continue;
             var value = prop.GetValue(obj)?.ToString() ?? string.Empty;
+            // Secret fields are not echoed into the page: an empty one means "keep the stored value"
+            if (string.IsNullOrEmpty(value) && IsSecretField(prop.Name)) continue;
+            if (prop.PropertyType == typeof(double) || prop.PropertyType == typeof(float) || prop.PropertyType == typeof(decimal))
+                value = Convert.ToString(prop.GetValue(obj), System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
             string settingKey = $"{sectionName}:{prop.Name}";
 
             // Critical: Ensure the setting is saved to the 'Providerless' module table
@@ -204,6 +208,10 @@ public class SettingsController : Controller
         }
     }
     
+    private static bool IsSecretField(string name) =>
+        name.EndsWith("Token", StringComparison.OrdinalIgnoreCase) || name.EndsWith("Secret", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("JoinKey", StringComparison.OrdinalIgnoreCase);
+
     private void CleanPluginModelState(ProviderlessSettingsViewModel model)
     {
         // Ensure we have the current active keys to compare against

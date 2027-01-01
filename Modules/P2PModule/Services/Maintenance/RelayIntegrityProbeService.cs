@@ -56,8 +56,18 @@ public sealed class RelayIntegrityProbeService : BackgroundService
         _rating = rating; _settings = settings; _p2p = p2p; _logger = logger; _evil = evil;
     }
 
-    private sealed class Probe { public string Nonce = ""; public string Origin = ""; public string Final = ""; public string Blob = ""; public string Sig = ""; }
-    private sealed class Receipt { public string Nonce = ""; public string Origin = ""; public string Final = ""; public string RecvHash = ""; public bool Ok; public string Sig = ""; public bool NoLink; }
+    // Properties, not fields: System.Text.Json ignores public fields by default, so with fields every probe and
+    // receipt went over the wire as "{}" - each probe "failed" and every honest relay was penalized for withholding.
+    private sealed class Probe
+    {
+        public string Nonce { get; set; } = ""; public string Origin { get; set; } = ""; public string Final { get; set; } = "";
+        public string Blob { get; set; } = ""; public string Sig { get; set; } = "";
+    }
+    private sealed class Receipt
+    {
+        public string Nonce { get; set; } = ""; public string Origin { get; set; } = ""; public string Final { get; set; } = "";
+        public string RecvHash { get; set; } = ""; public bool Ok { get; set; } public string Sig { get; set; } = ""; public bool NoLink { get; set; }
+    }
 
     private static string Hash(string s) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
     private static string ProbeContent(string nonce, string origin, string final, string blobHash) => $"RELAYPROBE|{nonce}|{origin}|{final}|{blobHash}";

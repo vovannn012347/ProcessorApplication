@@ -796,6 +796,13 @@ def accused(e):
     return {e.get("peer")} if e.get("peer") else set()
 
 
+def _real_t(e):
+    """When an event really happened. With the history faker "t" is history time, which can fall before the
+    (real-time) run start - e.g. a run begun on 2027-01-01 at 23:25 whose history also starts on 2027-01-01
+    lost most of its first day. Events carry the real time in "rt"; older logs only have "t"."""
+    return _parse_t(e.get("rt") or e["t"])
+
+
 def run_metrics(events, names, evil_nodes):
     """Numbers for one run, from the nodes' consensus events (since the trigger)."""
     n = len(names)
@@ -878,7 +885,7 @@ def analyze(args):
     if args.since:
         since = _parse_t(args.since if "." in args.since else args.since + ".000")
     if since:
-        events = [e for e in events if _parse_t(e["t"]) >= since]
+        events = [e for e in events if _real_t(e) >= since]
         entries = [e for e in entries if _parse_t(e["t"]) >= since]
     events.sort(key=lambda e: e["t"])
 
@@ -1029,7 +1036,7 @@ def collect_events(args, entries):
     if args.since:
         since = _parse_t(args.since if "." in args.since else args.since + ".000")
     if since:
-        events = [e for e in events if _parse_t(e["t"]) >= since]
+        events = [e for e in events if _real_t(e) >= since]
     events.sort(key=lambda e: e["t"])
     return events, since
 
@@ -1177,7 +1184,7 @@ def viz(args):
     conns = []
     for home, info in homes:
         for e in read_lines(p2p_dir(home) / "connection_events.jsonl"):
-            if conn_since is None or _parse_t(e["t"]).timestamp() >= conn_since:
+            if conn_since is None or _real_t(e).timestamp() >= conn_since:
                 conns.append(e)
 
     # Seed lists from the homes' swarm-node.json (configured links), as one event per pair at the first timestamp

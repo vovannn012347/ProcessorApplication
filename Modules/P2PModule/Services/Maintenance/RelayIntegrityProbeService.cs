@@ -62,11 +62,33 @@ public sealed class RelayIntegrityProbeService : BackgroundService
     {
         public string Nonce { get; set; } = ""; public string Origin { get; set; } = ""; public string Final { get; set; } = "";
         public string Blob { get; set; } = ""; public string Sig { get; set; } = "";
+        public string VerifyKey { get; set; } = "";   // the signer's day verify key (day keys rotate; records lag behind)
     }
     private sealed class Receipt
     {
         public string Nonce { get; set; } = ""; public string Origin { get; set; } = ""; public string Final { get; set; } = "";
         public string RecvHash { get; set; } = ""; public bool Ok { get; set; } public string Sig { get; set; } = ""; public bool NoLink { get; set; }
+        public string VerifyKey { get; set; } = "";
+    }
+
+    private enum SigCheck { Valid, Bad, Unknown }
+
+    /// <summary>
+    /// A signature by nodeId made with the day key it carries. Day keys rotate every day and the record we hold for a node
+    /// can still have yesterday's: like trust bundles, a carried key that differs from the known one is Unknown (no
+    /// sample), not a lie. Bad only when the signature fails with the key it claims.
+    /// </summary>
+    private SigCheck CheckSig(string nodeId, string keyB64, string content, string sigB64)
+    {
+        byte[] key, sig;
+        try { key = Convert.FromBase64String(keyB64 ?? ""); sig = Convert.FromBase64String(sigB64 ?? ""); }
+        catch { return SigCheck.Bad; }
+        if (key.Length == 0 || sig.Length == 0) return SigCheck.Unknown;
+        bool ok;
+        try { ok = P2PCrypto.TestSignature(content, key, sig); } catch { ok = false; }
+        if (!ok) return SigCheck.Bad;
+        var known = _peerTracker.GetPeer(nodeId)?.Identity?.PublicVerifyKey;
+        return known != null && known.Length > 0 && known.AsSpan().SequenceEqual(key) ? SigCheck.Valid : SigCheck.Unknown;
     }
 
     private static string Hash(string s) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
@@ -124,7 +146,7 @@ public sealed class RelayIntegrityProbeService : BackgroundService
         string sentHash = Hash(blob);
         var keys = _identity.GetDayKeys();
         string sig = Convert.ToBase64String(P2PCrypto.SignData(ProbeContent(nonce, me, final, sentHash), keys.PrivateSignatureKey));
-        var probe = new Probe { Nonce = nonce, Origin = me, Final = final, Blob = blob, Sig = sig };
+        var probe = new Probe { Nonce = nonce, Origin = me, Final = final, Blob = blob, Sig = sig, VerifyKey = Convert.ToBase64String(keys.PublicVerifyKey) };
 
         var result = await _router.SendRequestAsync(relay, ForwardCommand, JsonSerializer.Serialize(probe),
             // longer than the relay's own wait for D (channel restart wait + its 10 s request), so a slow but honest relay is not a "drop"
@@ -144,24 +166,20 @@ public sealed class RelayIntegrityProbeService : BackgroundService
         // a receipt from some other node: the relay delivered our probe elsewhere (misroute) - if that node really signed it
         if (!string.IsNullOrEmpty(r.Final) && !r.Final.Equals(final, StringComparison.OrdinalIgnoreCase))
         {
-            var otherKey = _peerTracker.GetPeer(r.Final)?.Identity?.PublicVerifyKey;
-            bool otherOk = false;
-            try { otherOk = otherKey != null && otherKey.Length > 0 && P2PCrypto.TestSignature(ReceiptContent(r), otherKey, Convert.FromBase64String(r.Sig)); }
-            catch { otherOk = false; }
-            if (otherOk) Fail(relay, final, $"misrouted to {r.Final}");
-            else Fail(relay, final, "receipt signed by nobody we know");
-            return;
+            var other = CheckSig(r.Final, r.VerifyKey, ReceiptContent(r), r.Sig);
+            if (other == SigCheck.Valid) Fail(relay, final, $"misrouted to {r.Final}");
+            else if (other == SigCheck.Bad) Fail(relay, final, "forged receipt");
+            return;   // Unknown: cannot tell who signed it - no sample
         }
 
-        // the receipt must be signed by D (the final node) with the key we know for it
-        var dKey = _peerTracker.GetPeer(final)?.Identity?.PublicVerifyKey;
-        if (dKey == null || dKey.Length == 0) return;   // we cannot check D's signature at all: no sample
-        bool dSigOk;
-        try { dSigOk = P2PCrypto.TestSignature(ReceiptContent(r), dKey, Convert.FromBase64String(r.Sig)); }
-        catch { dSigOk = false; }
-        if (!dSigOk) { Fail(relay, final, "receipt signature does not verify with the final node's key"); return; }
+        // the receipt must be signed by D (the final node)
+        var dCheck = CheckSig(final, r.VerifyKey, ReceiptContent(r), r.Sig);
+        if (dCheck == SigCheck.Unknown) return;   // D's key is newer than the record we hold (or none): no sample
+        if (dCheck == SigCheck.Bad) { Fail(relay, final, "forged receipt (signature fails with the key it carries)"); return; }
 
-        if (r.Ok && string.Equals(r.RecvHash, sentHash, StringComparison.Ordinal)) { Record(relay, true); return; }
+        // D's own hash of what it received decides - D's "Ok" only says whether D could check OUR signature, which
+        // fails whenever D holds our previous day key (that once read as tampering: a trapdoor penalty on an honest relay)
+        if (string.Equals(r.RecvHash, sentHash, StringComparison.Ordinal)) { Record(relay, true); return; }
 
         // D's signed receipt says it received different bytes than we signed: the relay we entrusted tampered. Proof.
         _logger.LogWarning("[Relay Probe] {Relay} delivered a corrupted packet to {Final}: we signed {Sent}, {Final} received {Got}. Cryptographic proof; full penalty.",
@@ -252,13 +270,11 @@ public sealed class RelayIntegrityProbeService : BackgroundService
         string recvHash = Hash(p.Blob);
         receipt.Nonce = p.Nonce; receipt.Origin = p.Origin; receipt.Final = _identity.NodeId; receipt.RecvHash = recvHash;
 
-        var oKey = _peerTracker.GetPeer(p.Origin)?.Identity?.PublicVerifyKey;
-        bool ok = oKey != null && oKey.Length > 0;
-        try { ok = ok && P2PCrypto.TestSignature(ProbeContent(p.Nonce, p.Origin, p.Final, recvHash), oKey!, Convert.FromBase64String(p.Sig)); }
-        catch { ok = false; }
-        receipt.Ok = ok;   // false means the bytes we got do not match the origin's signature (tampered on the way)
+        // informational: whether the bytes we got match the origin's signature (the origin decides by our hash)
+        receipt.Ok = CheckSig(p.Origin, p.VerifyKey, ProbeContent(p.Nonce, p.Origin, p.Final, recvHash), p.Sig) != SigCheck.Bad;
 
         var keys = _identity.GetDayKeys();
+        receipt.VerifyKey = Convert.ToBase64String(keys.PublicVerifyKey);
         receipt.Sig = Convert.ToBase64String(P2PCrypto.SignData(ReceiptContent(receipt), keys.PrivateSignatureKey));
         return Task.FromResult(JsonSerializer.Serialize(receipt));
     }

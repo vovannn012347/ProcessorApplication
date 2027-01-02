@@ -20,8 +20,9 @@ namespace P2PModule.Services.Maintenance;
 /// </summary>
 public class EvilSettings
 {
-    /// <summary>slander, equivocate, forge, corrupt-delta, withhold, partial-omit, mitm, relay-drop, relay-delay,
-    /// relay-corrupt, relay-misroute, relay-spoof, cartel</summary>
+    /// <summary>slander, slander-gossip, equivocate, forge, corrupt-delta, withhold, partial-omit, mitm, relay-drop, relay-delay,
+    /// relay-corrupt, relay-misroute, relay-spoof, cartel. ("slander" lies in consensus exchanges, "slander-gossip"
+    /// in the node's own signed trust bundle.)</summary>
     public List<string> Attacks { get; set; } = new();
     /// <summary>Chance (0..1) that a given opportunity is used for the attack.</summary>
     public double Rate { get; set; } = 1.0;
@@ -50,6 +51,8 @@ public interface IEvilBehaviour
     RelayTamper OnRelayForward(string fromNodeId, Models.Network.P2PPacketEnvelope envelope);
     /// <summary>cartel: nodes this node wants links to (the targets it surrounds), dialled first and never trimmed.</summary>
     IReadOnlyCollection<string> TargetsToHold();
+    /// <summary>The items of this node's own trust bundle, just before it is signed for gossip: slander-gossip.</summary>
+    List<P2PModule.Services.Rating.TrustReportItem> TamperOwnBundle(List<P2PModule.Services.Rating.TrustReportItem> items, IEnumerable<string> knownNodeIds);
 }
 
 /// <summary>What a malicious relay does with a packet it was asked to forward. Pass = forward unchanged.</summary>
@@ -112,6 +115,45 @@ public sealed class EvilBehaviour : IEvilBehaviour
             new Dictionary<string, object?> { ["attack"] = attack, ["peer"] = target, ["detail"] = detail });
     }
 
+    /// <summary>Picks the victims once (the shared list when coordinated, else a random third of the others) - the same
+    /// victims for consensus slander and gossip slander.</summary>
+    private void EnsureVictims(IEnumerable<string> nodeIds, string me, HashSet<string> accomplices)
+    {
+        var cfg = _settings.CurrentValue;
+        lock (_lock)
+        {
+            if (_victims.Count > 0) return;
+            if (cfg.Victims?.Count > 0) { foreach (var v in cfg.Victims) _victims.Add(v); return; }
+            foreach (var id in nodeIds.Distinct(StringComparer.OrdinalIgnoreCase))
+                if (!id.Equals(me, StringComparison.OrdinalIgnoreCase) && !accomplices.Contains(id) && Random.Shared.Next(3) == 0)
+                    _victims.Add(id);
+        }
+    }
+
+    public List<P2PModule.Services.Rating.TrustReportItem> TamperOwnBundle(List<P2PModule.Services.Rating.TrustReportItem> items, IEnumerable<string> knownNodeIds)
+    {
+        if (!Active || !Has("slander-gossip")) return items;
+        var me = _identity.NodeId;
+        var accomplices = new HashSet<string>(_settings.CurrentValue.Accomplices ?? new(), StringComparer.OrdinalIgnoreCase);
+        EnsureVictims(knownNodeIds, me, accomplices);
+        HashSet<string> victims;
+        lock (_lock) victims = new HashSet<string>(_victims, StringComparer.OrdinalIgnoreCase);
+
+        // Lies in our own signed evidence: victims 50 against, accomplices 50 for - signed by us, so it is attributable
+        var byId = items.Where(i => !string.IsNullOrEmpty(i.NodeId)).GroupBy(i => i.NodeId, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        int down = 0, up = 0;
+        foreach (var id in victims.Concat(accomplices))
+        {
+            if (id.Equals(me, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!byId.TryGetValue(id, out var item)) byId[id] = item = new P2PModule.Services.Rating.TrustReportItem { NodeId = id };
+            if (accomplices.Contains(id)) { item.For = 50; item.Against = 0; item.Trap = 0; item.Reasons = null; up++; }
+            else { item.For = 0; item.Against = 50; item.Trap = 0; down++; }
+        }
+        if (down > 0 || up > 0) Log("slander-gossip", null, $"own bundle: {down} node(s) with 50 evidence against" + (up > 0 ? $", {up} accomplice(s) with 50 for" : ""));
+        return byId.Values.ToList();
+    }
+
     public List<PeerNodeTransferred> TamperOutgoingNodes(string toNodeId, List<PeerNodeTransferred> nodes)
     {
         if (!Active) return nodes;
@@ -154,17 +196,7 @@ public sealed class EvilBehaviour : IEvilBehaviour
         if (pick == "slander")
         {
             // Push a fixed third of the others down (coordinated: the shared victims), ourselves and accomplices up
-            lock (_lock)
-            {
-                if (_victims.Count == 0)
-                {
-                    if (cfg.Victims?.Count > 0) foreach (var v in cfg.Victims) _victims.Add(v);
-                    else
-                        foreach (var n in nodes.Where(n => n.Identity?.NodeId != null && !n.Identity.NodeId.Equals(me, StringComparison.OrdinalIgnoreCase)
-                                                           && !accomplices.Contains(n.Identity.NodeId)))
-                            if (Random.Shared.Next(3) == 0) _victims.Add(n.Identity.NodeId);
-                }
-            }
+            EnsureVictims(nodes.Select(n => n.Identity?.NodeId).OfType<string>(), me, accomplices);
             int down = 0, up = 0;
             foreach (var n in nodes)
             {

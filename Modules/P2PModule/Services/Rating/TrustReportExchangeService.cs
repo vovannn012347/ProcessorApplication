@@ -33,11 +33,13 @@ public class TrustReportExchangeService : BackgroundService
     private readonly INodeIdentityService _identity;
     private readonly IOptionsMonitor<RatingSettings> _settings;
     private readonly ILogger<TrustReportExchangeService> _logger;
+    private readonly P2PModule.Services.Maintenance.IEvilBehaviour? _evil;   // swarm test only (slander-gossip)
 
     public TrustReportExchangeService(IRatingService rating, IP2PRouterService router, IPeerConnectionManager connections,
         IPeerTracker peerTracker, INodeIdentityService identity, IOptionsMonitor<RatingSettings> settings,
-        ILogger<TrustReportExchangeService> logger)
+        ILogger<TrustReportExchangeService> logger, P2PModule.Services.Maintenance.IEvilBehaviour? evil = null)
     {
+        _evil = evil;
         _rating = rating;
         _router = router;
         _connections = connections;
@@ -187,6 +189,9 @@ public class TrustReportExchangeService : BackgroundService
                 VerifyKey = keys.PublicVerifyKey,
                 Items = _rating.GetOwnReports().Take(MaxItems).ToList(),
             };
+            if (_evil?.Active == true)
+                bundle.Items = _evil.TamperOwnBundle(bundle.Items,
+                    _peerTracker.GetLastSeenNodes((a, b) => 0).Select(p => p.Identity?.NodeId).OfType<string>().Concat(_peerTracker.GetEvidenceNodeIds())).Take(MaxItems).ToList();
             bundle.Signature = P2PCrypto.SignData(bundle.ContentHash(), keys.PrivateSignatureKey);
             return _ownBundle = bundle;
         }

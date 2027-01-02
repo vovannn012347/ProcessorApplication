@@ -217,9 +217,33 @@ public sealed class ConsensusObservationLedger
             double median = Median(others);
             double mad = Median(others.Select(v => Math.Abs(v - median)).OrderBy(v => v).ToList());
             double line = Math.Max(threshold, Math.Max(1, madFactor) * mad);
+            if (CorroboratedLow(bySource, source, entry.Trust, median, line)) return false;   // several witnesses saw it
             return Math.Abs(entry.Trust - median) > line && Math.Abs(entry.Trust - own) > line;
         }
     }
+
+    /// <summary>
+    /// A LOW report backed by at least <see cref="MinCorroborators"/> other voters (or signed bundles) that report the
+    /// node just as low, and none of them caught slandering: independent witnesses of the same misbehaviour, not one
+    /// slanderer. Without this, an attack seen only by a minority (it withheld from or sent bad deltas to some
+    /// partners) was undone: the nodes that saw nothing - own rating from handshakes only, median of the other
+    /// non-witnesses - dropped every witness report as "contradicting our evidence and the voters" (a run with three
+    /// attackers dropped 172 honest witness reports about them; the attackers stayed positive for 11 of 17 honest nodes).
+    /// Not seeing misbehaviour is not evidence against it. High reports (praise) get no such pass: accomplices would
+    /// corroborate each other.
+    /// </summary>
+    private bool CorroboratedLow(Dictionary<string, (double Trust, bool Votes, bool Independent)> bySource, string source,
+        double trust, double median, double line)
+    {
+        if (trust >= median - line) return false;
+        int agreeing = bySource.Count(kv => !kv.Key.Equals(source, StringComparison.OrdinalIgnoreCase) && kv.Value.Votes
+                                            && !_flagged.Contains(kv.Key) && kv.Value.Trust < median - line
+                                            && Math.Abs(kv.Value.Trust - trust) <= line);
+        return agreeing >= MinCorroborators;
+    }
+
+    /// <summary>Other witnesses a low report needs to stand against the median (3 sources in all).</summary>
+    public const int MinCorroborators = 2;
 
     /// <summary>
     /// Records a source's trust score for a node. A report is a lie on that node when:
@@ -263,7 +287,8 @@ public sealed class ConsensusObservationLedger
                 if (!_compared.TryGetValue(src, out var compared)) _compared[src] = compared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 compared.Add(nodeId);
                 double dev = Math.Abs(entry.Trust - median);
-                bool agreed = dev <= line || (haveOwn && Math.Abs(entry.Trust - own) <= line);   // we saw the same: not a lie
+                bool agreed = dev <= line || (haveOwn && Math.Abs(entry.Trust - own) <= line)   // we saw the same: not a lie
+                              || CorroboratedLow(bySource, src, entry.Trust, median, line);       // several witnesses saw it
                 if (_judged.Add(src + "|" + nodeId)) _newJudgements.Add((src, agreed));
                 if (agreed) continue;
                 // ...and the report must also be past the line from the independent comparators' own median
